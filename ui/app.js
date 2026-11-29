@@ -24,6 +24,9 @@ let aktifSubtitleTracks = [];
 let aktifSubtitleId = "off";
 let subPollTimer = null;
 let kullaniciAltyaziSecti = false;
+let aktifYapimKey = null;
+let aktifYapimAyarlari = {};
+let kayitliAltyaziUygulandi = false;
 let whisperUretimSuruyor = false;
 let countdownRemaining = 10;
 let countdownInterval = null;
@@ -1516,7 +1519,7 @@ function webglRenderDongusu() {
     glAnimFrameId = requestAnimationFrame(webglRenderDongusu);
 }
 
-function upscaleModuSec(mod, sessiz = false) {
+function upscaleModuSec(mod, sessiz = false, kullaniciSecimi = false) {
     aktifUpscaleModu = mod;
     const btn = document.getElementById("btnUpscaleToggle");
     const etiketHaritasi = {
@@ -1525,6 +1528,10 @@ function upscaleModuSec(mod, sessiz = false) {
         "cas": "Görüntü: Sinema Keskinleştirme ▾"
     };
     if (btn) btn.innerText = etiketHaritasi[mod] || "Görüntü: Kapalı ▾";
+
+    if (kullaniciSecimi) {
+        yapimAyariGuncelle({ keskinlestirme: mod });
+    }
 
     if (mod === "off") {
         if (glAnimFrameId) {
@@ -1605,7 +1612,7 @@ function upscaleMenusunuCiz() {
         btn.onclick = (ev) => {
             ev.stopPropagation();
             acikMenuleriKapat();
-            upscaleModuSec(opt.id);
+            upscaleModuSec(opt.id, false, true);
         };
         uMenu.appendChild(btn);
     });
@@ -1767,10 +1774,78 @@ function altyaziMenusunuCiz() {
     });
 }
 
+function yapimAnahtariOlustur(ep) {
+    if (!ep) return "";
+    if (ep.stremio_id && String(ep.stremio_id).startsWith("tt")) {
+        return String(ep.stremio_id).split(":")[0].trim().toLowerCase();
+    }
+    if (aktifDizi && aktifDizi.id && String(aktifDizi.id).startsWith("tt")) {
+        return String(aktifDizi.id).trim().toLowerCase();
+    }
+    const hamBaslik = ep.dizi_adi || (aktifDizi ? aktifDizi.baslik : "") || ep.baslik || "";
+    const norm = String(hamBaslik)
+        .toLowerCase()
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    return norm ? `title:${norm}` : "";
+}
+
+function yapimAyariGuncelle(kismiAyar) {
+    if (!aktifYapimKey || !kismiAyar) return;
+    aktifYapimAyarlari = Object.assign({}, aktifYapimAyarlari, kismiAyar);
+    try {
+        if (window.pywebview && pywebview.api && pywebview.api.yapim_ayari_kaydet) {
+            pywebview.api.yapim_ayari_kaydet(aktifYapimKey, kismiAyar);
+        }
+    } catch (e) {}
+}
+
+function kayitliAltyaziTercihineUygunBul(tracks, tercih) {
+    if (!tracks || tracks.length === 0 || !tercih || tercih === "off") return null;
+    const tLow = String(tercih).trim().toLowerCase();
+    const tamEslesen = tracks.find(s => String(s.label || "").trim().toLowerCase() === tLow);
+    if (tamEslesen) return tamEslesen;
+
+    const ccIstiyor = /\b(cc|sdh|dubtitle)\b/i.test(tLow);
+    const signsIstiyor = /\b(signs?|forced)\b/i.test(tLow);
+    const dilEslesmesi = (s) => {
+        const lang = String(s.language || "").toLowerCase();
+        const srclang = String(s.srclang || "").toLowerCase();
+        const lbl = String(s.label || "").toLowerCase();
+        if (lang && lang !== "und" && (tLow === lang || tLow.includes(lang))) return true;
+        if (srclang && (tLow === srclang || tLow.split(/[\s\-_[\]()]+/).includes(srclang))) return true;
+        if (lbl && (lbl.includes(tLow) || tLow.includes(lbl.split(/[\s(\[]+/)[0]))) return true;
+        if (s.is_english && /\b(english|eng|ingilizce)\b/.test(tLow)) return true;
+        if ((lang === "tur" || srclang === "tr") && /\b(turkish|turkce|türkçe|tur)\b/.test(tLow)) return true;
+        return false;
+    };
+
+    if (ccIstiyor) {
+        const ccEslesen = tracks.find(s => s.is_cc && dilEslesmesi(s));
+        if (ccEslesen) return ccEslesen;
+    }
+    const normalEslesen = tracks.find(s => dilEslesmesi(s) && (!s.is_signs || signsIstiyor));
+    if (normalEslesen) return normalEslesen;
+
+    return tracks.find(s => dilEslesmesi(s)) || null;
+}
+
+function kayitliSesTercihineUygunBul(tracks, tercih) {
+    if (!tracks || tracks.length === 0 || !tercih) return null;
+    const tLow = String(tercih).trim().toLowerCase();
+    return tracks.find(a => String(a.language || "").toLowerCase() === tLow && a.language !== "und")
+        || tracks.find(a => String(a.label || "").trim().toLowerCase() === tLow)
+        || tracks.find(a => String(a.label || "").toLowerCase().includes(tLow))
+        || null;
+}
+
 async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
     if (!aktifBolum) return;
     if (kullaniciSecimi) {
         kullaniciAltyaziSecti = true;
+        kayitliAltyaziUygulandi = true;
     }
     if (!subId || subId === "off") {
         altyaziAktif = false;
@@ -1780,11 +1855,19 @@ async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
         subOverlay.style.display = "none";
         videoTrackleriniSenkronizeEt(aktifSubtitleTracks);
         altyaziButonEtiketiniGuncelle();
+        if (kullaniciSecimi) {
+            yapimAyariGuncelle({ altyazi_tercihi: "off" });
+        }
         if (!sessiz) hudGoster("Altyazı Kapatıldı");
         return;
     }
 
     const seciliTrack = (aktifSubtitleTracks || []).find(t => t.id === subId);
+    if (kullaniciSecimi) {
+        yapimAyariGuncelle({
+            altyazi_tercihi: (seciliTrack && (seciliTrack.label || seciliTrack.language)) || subId
+        });
+    }
     if (!sessiz) hudGoster(`Altyazı Yükleniyor: ${seciliTrack ? seciliTrack.label : ""}...`);
 
     try {
@@ -1854,7 +1937,34 @@ function altyaziPollingBaslat(tamYol, epToken) {
                     altyaziMenusunuCiz();
                 }
 
-                if (!kullaniciAltyaziSecti && aktifSubtitleId === "off" && yeniTracks.length > 0) {
+                const kayitliAltyazi = aktifYapimAyarlari ? aktifYapimAyarlari.altyazi_tercihi : null;
+                if (kayitliAltyazi === "off") {
+                    altyaziAktif = false;
+                    aktifSubtitleId = "off";
+                    if (st.durum === "tamamlandi" && yeniTracks.length === 0) {
+                        const btn = document.getElementById("btnSubToggle");
+                        if (btn) btn.innerText = "Altyazı: Yok ▾";
+                    } else {
+                        altyaziButonEtiketiniGuncelle();
+                    }
+                } else if (kayitliAltyazi && !kayitliAltyaziUygulandi && !kullaniciAltyaziSecti && yeniTracks.length > 0) {
+                    const kayitliEslesen = kayitliAltyaziTercihineUygunBul(yeniTracks, kayitliAltyazi);
+                    if (kayitliEslesen) {
+                        kayitliAltyaziUygulandi = true;
+                        await altyaziIziniSec(kayitliEslesen.id, true, false);
+                        if (epToken === aktifEpisodeToken) {
+                            hudGoster(`${kayitliEslesen.label} (Kayıtlı Tercih)`);
+                        }
+                    } else if (st.durum === "tamamlandi" && aktifSubtitleId === "off") {
+                        const enUygun = varsayilanAltyaziSecimiBul(yeniTracks);
+                        if (enUygun) {
+                            await altyaziIziniSec(enUygun.id, true, false);
+                            if (epToken === aktifEpisodeToken) {
+                                hudGoster(`${enUygun.label} Bağlandı`);
+                            }
+                        }
+                    }
+                } else if (!kullaniciAltyaziSecti && aktifSubtitleId === "off" && yeniTracks.length > 0) {
                     const enUygun = varsayilanAltyaziSecimiBul(yeniTracks);
                     if (enUygun) {
                         await altyaziIziniSec(enUygun.id, true, false);
@@ -1895,22 +2005,28 @@ function ingilizceSesIcinEnIyiAltyaziyiBul() {
     return null;
 }
 
-async function sesIziniSec(yeniAudioIdx) {
+async function sesIziniSec(yeniAudioIdx, kullaniciSecimi = true) {
     if (!aktifAudioTracks || yeniAudioIdx === aktifAudioIdx) return;
     const selected = aktifAudioTracks.find(t => t.index === yeniAudioIdx);
     if (!selected) return;
 
     aktifAudioIdx = yeniAudioIdx;
     document.getElementById("btnAudioToggle").innerText = `Ses: ${selected.label} ▾`;
-    hudGoster(`Ses İzi Değiştirildi: ${selected.label}`);
+    if (kullaniciSecimi) {
+        yapimAyariGuncelle({
+            ses_tercihi: (selected.language && selected.language !== "und") ? selected.language : selected.label
+        });
+        hudGoster(`Ses İzi Değiştirildi: ${selected.label}`);
+    }
 
-    // İngilizce ses seçildiyse otomatik olarak CC / SDH / Dubtitle altyazısını önceliklendir
-    if (selected.is_english && aktifSubtitleTracks && aktifSubtitleTracks.length > 0) {
+    // Yapım için altyazı özellikle kapalı ("off") seçilmemişse İngilizce seste CC / SDH altyazıyı önceliklendir
+    const kayitliAltyaziOff = aktifYapimAyarlari && aktifYapimAyarlari.altyazi_tercihi === "off";
+    if (!kayitliAltyaziOff && selected.is_english && aktifSubtitleTracks && aktifSubtitleTracks.length > 0) {
         const mevcutSub = aktifSubtitleTracks.find(s => s.id === aktifSubtitleId);
         if (!mevcutSub || !mevcutSub.is_cc || mevcutSub.is_signs) {
             const enIyiEngSub = ingilizceSesIcinEnIyiAltyaziyiBul();
             if (enIyiEngSub && enIyiEngSub.id !== aktifSubtitleId) {
-                await altyaziIziniSec(enIyiEngSub.id, true);
+                await altyaziIziniSec(enIyiEngSub.id, true, false);
                 hudGoster(`Ses: ${selected.label} • Altyazı: ${enIyiEngSub.label}`);
             }
         }
@@ -1934,6 +2050,7 @@ function hizDegistir() {
     const hiz = hizlar[hizIndex];
     videoElement.playbackRate = hiz;
     document.getElementById("btnSpeed").innerText = hiz + "x";
+    yapimAyariGuncelle({ oynatma_hizi: hiz });
     hudGoster("Hız: " + hiz + "x");
 }
 
@@ -2129,6 +2246,9 @@ async function videoOynat(ep) {
     videoElement.load();
 
     aktifBolum = ep;
+    aktifYapimKey = yapimAnahtariOlustur(ep);
+    aktifYapimAyarlari = {};
+    kayitliAltyaziUygulandi = false;
     aktifAudioTracks = [];
     aktifAudioIdx = 0;
     aktifSubtitleTracks = [];
@@ -2162,8 +2282,28 @@ async function videoOynat(ep) {
     subOverlay.style.display = "none";
     bolumCekmecesiniKapat();
 
-    const dbSaniye = await pywebview.api.son_saniyeyi_getir(ep.tam_yol);
+    const [dbSaniye, kayitliAyar] = await Promise.all([
+        pywebview.api.son_saniyeyi_getir(ep.tam_yol),
+        (aktifYapimKey && pywebview.api.yapim_ayari_getir)
+            ? pywebview.api.yapim_ayari_getir(aktifYapimKey).catch(() => ({}))
+            : Promise.resolve({})
+    ]);
     if (epToken !== aktifEpisodeToken) return;
+
+    aktifYapimAyarlari = (kayitliAyar && typeof kayitliAyar === "object") ? kayitliAyar : {};
+    if (typeof aktifYapimAyarlari.oynatma_hizi === "number" && aktifYapimAyarlari.oynatma_hizi > 0) {
+        const eslesenHizIdx = hizlar.findIndex(h => Math.abs(h - aktifYapimAyarlari.oynatma_hizi) < 0.01);
+        if (eslesenHizIdx !== -1) hizIndex = eslesenHizIdx;
+        videoElement.playbackRate = aktifYapimAyarlari.oynatma_hizi;
+        document.getElementById("btnSpeed").innerText = aktifYapimAyarlari.oynatma_hizi + "x";
+    }
+    if (aktifYapimAyarlari.altyazi_tercihi === "off") {
+        kullaniciAltyaziSecti = true;
+        kayitliAltyaziUygulandi = true;
+        altyaziAktif = false;
+        aktifSubtitleId = "off";
+        document.getElementById("btnSubToggle").innerText = "Altyazı: Kapalı ▾";
+    }
 
     let hamHedefSaniye = (typeof dbSaniye === 'number' && dbSaniye > 1) ? dbSaniye : (ep.kaldigi > 1 ? ep.kaldigi : 0);
     if (transcodeDuration > 5 && hamHedefSaniye >= transcodeDuration - 3) {
@@ -2183,10 +2323,10 @@ async function videoOynat(ep) {
     document.getElementById("timeCurrent").innerText = formatTime(hedefSaniye);
     document.getElementById("timelineFill").style.width = (transcodeDuration > 0 ? Math.min(100, (hedefSaniye / transcodeDuration * 100)) : 0) + "%";
 
-    // Varsayılan WebGL GPU Görüntü İyileştirme katmanını beklemeden aktif et
-    const varsayilanUpscale = icerikTuruAnimeMi(null) ? "anime4k" : "cas";
+    // Kayıtlı WebGL keskinleştirme ayarı varsa onu, yoksa içerik türüne göre varsayılanı aktif et
+    const varsayilanUpscale = aktifYapimAyarlari.keskinlestirme || (icerikTuruAnimeMi(null) ? "anime4k" : "cas");
     playerView.style.display = "block";
-    upscaleModuSec(varsayilanUpscale, true);
+    upscaleModuSec(varsayilanUpscale, true, false);
 
     // 1. Altyazı ve video analizini BEKLEMEDEN doğrudan 0s HLS akışını başlat
     const hlsIstek = pywebview.api.hls_baslat(ep.dosya_rel, hedefSaniye, aktifAudioIdx, true);
@@ -2213,9 +2353,16 @@ async function videoOynat(ep) {
             const audioBtn = document.getElementById("btnAudioToggle");
             audioBtn.style.display = "inline-block";
             audioBtn.innerText = `Ses: ${aktifAudioTracks[0].label} ▾`;
+
+            if (aktifYapimAyarlari.ses_tercihi && aktifAudioTracks.length > 1) {
+                const eslesenSes = kayitliSesTercihineUygunBul(aktifAudioTracks, aktifYapimAyarlari.ses_tercihi);
+                if (eslesenSes && eslesenSes.index !== aktifAudioIdx) {
+                    sesIziniSec(eslesenSes.index, false);
+                }
+            }
         }
-        if (icerikTuruAnimeMi(analiz) && aktifUpscaleModu !== "anime4k") {
-            upscaleModuSec("anime4k", true);
+        if (!aktifYapimAyarlari.keskinlestirme && icerikTuruAnimeMi(analiz) && aktifUpscaleModu !== "anime4k") {
+            upscaleModuSec("anime4k", true, false);
         }
     }).catch(() => {});
 
@@ -2247,6 +2394,10 @@ async function videoOynat(ep) {
         if (localSeek > 0.2) {
             try { videoElement.currentTime = localSeek; } catch (e) {}
         }
+        const hedefHiz = (typeof aktifYapimAyarlari.oynatma_hizi === "number" && aktifYapimAyarlari.oynatma_hizi > 0)
+            ? aktifYapimAyarlari.oynatma_hizi
+            : (hizlar[hizIndex] || 1.0);
+        videoElement.playbackRate = hedefHiz;
         isSeekingTranscode = false;
         const toplam = getToplamZaman();
         document.getElementById("timeDuration").innerText = formatTime(toplam);
@@ -2384,6 +2535,9 @@ async function oynaticiKapat() {
     playerView.style.display = "none";
     acikMenuleriKapat();
     aktifBolum = null;
+    aktifYapimKey = null;
+    aktifYapimAyarlari = {};
+    kayitliAltyaziUygulandi = false;
     aktifHlsSessionId = null;
     aktifCues = [];
     aktifAudioTracks = [];

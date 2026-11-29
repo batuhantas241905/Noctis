@@ -10,7 +10,8 @@ body { background-color: #141414; color: #e5e5e5; overflow-x: hidden; min-height
     backdrop-filter: blur(14px); z-index: 100; transition: background 0.3s;
 }
 .topbar-left { display: flex; align-items: center; gap: 36px; }
-.brand { font-size: 22px; font-weight: 900; color: #fff; letter-spacing: -0.5px; cursor: pointer; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 900; color: #fff; letter-spacing: -0.5px; cursor: pointer; }
+.brand-logo { height: 30px; width: 30px; object-fit: contain; border-radius: 6px; display: block; flex-shrink: 0; }
 .brand-red { color: #e50914; }
 .nav-links { display: flex; align-items: center; gap: 24px; }
 .nav-item { font-size: 14px; font-weight: 600; color: #b3b3b3; cursor: pointer; transition: color 0.2s; position: relative; }

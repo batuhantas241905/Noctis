@@ -107,6 +107,17 @@ def veritabani_hazirla():
             )
         """)
 
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS yapim_ayarlari (
+                yapim_key TEXT PRIMARY KEY,
+                altyazi_tercihi TEXT DEFAULT NULL,
+                ses_tercihi TEXT DEFAULT NULL,
+                oynatma_hizi REAL DEFAULT NULL,
+                keskinlestirme TEXT DEFAULT NULL,
+                guncelleme_tarihi TEXT DEFAULT ''
+            )
+        """)
+
         varsayilanlar = {
             "sub_size": "26",
             "sub_color": "#ffffff",
@@ -298,6 +309,74 @@ def izleme_kaydi_sil(dosya_yollari):
                 norm_yol = os.path.normpath(str(yol))
                 res_yol = str(Path(yol).resolve())
                 c.execute("DELETE FROM izleme WHERE dosya_yolu=? OR dosya_yolu=?", (norm_yol, res_yol))
+            conn.commit()
+        return True
+    except Exception:
+        return False
+
+def yapim_ayari_getir(yapim_key):
+    """Belirli bir dizi/film (yapim_key) için kayıtlı oynatıcı tercihlerini döndürür."""
+    key = str(yapim_key or "").strip().lower()
+    if not key:
+        return {}
+    try:
+        with sqlite3.connect(DB_YOLU) as conn:
+            c = conn.cursor()
+            c.execute(
+                "SELECT altyazi_tercihi, ses_tercihi, oynatma_hizi, keskinlestirme FROM yapim_ayarlari WHERE yapim_key=?",
+                (key,)
+            )
+            row = c.fetchone()
+        if not row:
+            return {}
+        sonuc = {}
+        if row[0] is not None:
+            sonuc["altyazi_tercihi"] = row[0]
+        if row[1] is not None:
+            sonuc["ses_tercihi"] = row[1]
+        if row[2] is not None:
+            sonuc["oynatma_hizi"] = float(row[2])
+        if row[3] is not None:
+            sonuc["keskinlestirme"] = row[3]
+        return sonuc
+    except Exception:
+        return {}
+
+def yapim_ayari_kaydet(yapim_key, ayarlar):
+    """Belirli bir dizi/film (yapim_key) için oynatıcı ayarlarını veritabanına kalıcı olarak kaydeder."""
+    key = str(yapim_key or "").strip().lower()
+    if not key or not isinstance(ayarlar, dict):
+        return False
+    altyazi_tercihi = ayarlar.get("altyazi_tercihi")
+    if altyazi_tercihi is not None:
+        altyazi_tercihi = str(altyazi_tercihi)
+    ses_tercihi = ayarlar.get("ses_tercihi")
+    if ses_tercihi is not None:
+        ses_tercihi = str(ses_tercihi)
+    oynatma_hizi = ayarlar.get("oynatma_hizi")
+    if oynatma_hizi is not None:
+        try:
+            hiz_val = float(oynatma_hizi)
+            oynatma_hizi = hiz_val if (0.25 <= hiz_val <= 4.0) else None
+        except Exception:
+            oynatma_hizi = None
+    keskinlestirme = ayarlar.get("keskinlestirme")
+    if keskinlestirme is not None:
+        keskinlestirme = str(keskinlestirme)
+
+    try:
+        with sqlite3.connect(DB_YOLU) as conn:
+            c = conn.cursor()
+            c.execute("""
+                INSERT INTO yapim_ayarlari (yapim_key, altyazi_tercihi, ses_tercihi, oynatma_hizi, keskinlestirme, guncelleme_tarihi)
+                VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+                ON CONFLICT(yapim_key) DO UPDATE SET
+                    altyazi_tercihi=COALESCE(excluded.altyazi_tercihi, yapim_ayarlari.altyazi_tercihi),
+                    ses_tercihi=COALESCE(excluded.ses_tercihi, yapim_ayarlari.ses_tercihi),
+                    oynatma_hizi=COALESCE(excluded.oynatma_hizi, yapim_ayarlari.oynatma_hizi),
+                    keskinlestirme=COALESCE(excluded.keskinlestirme, yapim_ayarlari.keskinlestirme),
+                    guncelleme_tarihi=strftime('%Y-%m-%d %H:%M:%f', 'now')
+            """, (key, altyazi_tercihi, ses_tercihi, oynatma_hizi, keskinlestirme))
             conn.commit()
         return True
     except Exception:

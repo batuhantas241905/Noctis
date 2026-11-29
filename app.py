@@ -3,6 +3,7 @@ import re
 import sys
 import json
 import time
+import base64
 import shutil
 import tempfile
 import threading
@@ -21,7 +22,7 @@ import database
 import transcoder
 import catalog
 
-VARSAYILAN_SURUM = "2.1.0"
+VARSAYILAN_SURUM = "2.1.1"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
@@ -664,6 +665,8 @@ rm -rf "{tmp_kok}"
             return {"durum": "tarayici_acildi", "mesaj": "Sürüm sayfası tarayıcıda açıldı."}
 
     def ayar_kaydet(self, k, v): return database.ayar_kaydet(k, v)
+    def yapim_ayari_getir(self, yapim_key): return database.yapim_ayari_getir(yapim_key)
+    def yapim_ayari_kaydet(self, yapim_key, ayarlar): return database.yapim_ayari_kaydet(yapim_key, ayarlar)
     def son_saniyeyi_getir(self, yol): return database.son_saniyeyi_getir(yol)
     def ilerleme_kaydet(self, yol, suan, top): return database.ilerleme_kaydet(yol, suan, top)
     def video_analiz_et(self, yol, imdb_id=None, season=None, episode=None):
@@ -705,7 +708,18 @@ def arayuz_hazirla():
         css = f.read()
     with open(os.path.join(ui_dir, "app.js"), "r", encoding="utf-8") as f:
         js = f.read()
-    
+
+    logo_path = os.path.join(ui_dir, "logo.png")
+    if os.path.isfile(logo_path):
+        try:
+            with open(logo_path, "rb") as lf:
+                logo_b64 = base64.b64encode(lf.read()).decode("ascii")
+            logo_data_uri = f"data:image/png;base64,{logo_b64}"
+            html = html.replace('href="logo.png"', f'href="{logo_data_uri}"')
+            html = html.replace('src="logo.png"', f'src="{logo_data_uri}"')
+        except Exception:
+            pass
+
     html = html.replace('<link rel="stylesheet" href="style.css">', f'<style>{css}</style>')
     html = html.replace('<script src="app.js"></script>', f'<script>{js}</script>')
     return html
