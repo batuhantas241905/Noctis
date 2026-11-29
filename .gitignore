@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+graphify-out/
+izleme_gecmisi.db
+.DS_Store
+
+dist/
+build/
+*.zip
+
+.venv/
+__pycache__/
+*.spec
+*.db

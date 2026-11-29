@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Medya Merkezi</title>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+    <div class="topbar-left">
+        <div class="brand" onclick="sekmeDegistir('home')"><span class="brand-red">TEMU</span>FLIX</div>
+        <nav class="nav-links">
+            <span class="nav-item active" id="tab-home" onclick="sekmeDegistir('home')">Ana Sayfa</span>
+            <span class="nav-item" id="tab-library" onclick="sekmeDegistir('library')">Kütüphanem</span>
+            <span class="nav-item" id="tab-watchlist" onclick="sekmeDegistir('watchlist')">Listem</span>
+            <span class="nav-item" id="tab-explore" onclick="sekmeDegistir('explore')">Keşfet</span>
+        </nav>
+    </div>
+    <div class="topbar-right">
+        <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <input type="text" id="searchInput" class="search-input" placeholder="Tüm dünyada dizi veya film ara..." oninput="canliAramaGirdisi(this.value)">
+            <button class="search-clear-btn" id="searchClearBtn" onclick="aramayiTemizle()">✕</button>
+        </div>
+        <button class="btn-icon-nav" onclick="ayarlarModaliAc()" title="Ayarlar">
+            <div class="update-dot" id="updateNavDot"></div>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        </button>
+    </div>
+</header>
+
+<main id="mainContainer">
+    <!-- ANA SAYFA -->
+    <div id="view-home" class="page-view active">
+        <section class="billboard" id="heroBillboard">
+            <div class="billboard-bg" id="heroBg"></div>
+            <div class="billboard-overlay"></div>
+            <div class="billboard-content">
+                <div class="hero-badge" id="heroBadge">Öne Çıkan</div>
+                <h1 class="hero-title" id="heroTitle">Başlık Yükleniyor...</h1>
+                <div class="hero-meta">
+                    <span class="score-pill" id="heroScore">★ 8.8</span>
+                    <span id="heroYear">2024</span>
+                    <span class="meta-dot">•</span>
+                    <span id="heroGenres">Animasyon, Macera</span>
+                </div>
+                <p class="hero-desc" id="heroDesc">İçerik açıklaması yükleniyor...</p>
+                <div class="hero-buttons">
+                    <button class="btn-hero-play" id="heroPlayBtn" onclick="heroOynat()">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                        <span>Hemen İzle</span>
+                    </button>
+                    <button class="btn-hero-info" id="heroInfoBtn" onclick="heroDetayAc()">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                        <span>Daha Fazla Bilgi</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <div class="rows-container">
+            <section class="shelf" id="secContinue" style="display: none;">
+                <h2 class="shelf-title">İzlemeye Devam Et</h2>
+                <div class="shelf-slider-wrap">
+                    <button class="slider-btn prev" onclick="kaydir('rowContinue', -1)">‹</button>
+                    <div class="shelf-row" id="rowContinue"></div>
+                    <button class="slider-btn next" onclick="kaydir('rowContinue', 1)">›</button>
+                </div>
+            </section>
+
+            <section class="shelf" id="secAnimHome">
+                <div class="shelf-header">
+                    <h2 class="shelf-title">Animasyon & Anime Dünyası</h2>
+                    <span class="see-all-link" onclick="kategoriyeGecisYap('anime')">Tümünü Gör ›</span>
+                </div>
+                <div class="shelf-slider-wrap">
+                    <button class="slider-btn prev" onclick="kaydir('rowAnimHome', -1)">‹</button>
+                    <div class="shelf-row" id="rowAnimHome"></div>
+                    <button class="slider-btn next" onclick="kaydir('rowAnimHome', 1)">›</button>
+                </div>
+            </section>
+
+            <section class="shelf" id="secExploreHome">
+                <div class="shelf-header">
+                    <h2 class="shelf-title">Popüler & Trend Olanlar</h2>
+                    <span class="see-all-link" onclick="sekmeDegistir('explore')">Tümünü Gör ›</span>
+                </div>
+                <div class="shelf-slider-wrap">
+                    <button class="slider-btn prev" onclick="kaydir('rowExploreHome', -1)">‹</button>
+                    <div class="shelf-row" id="rowExploreHome"></div>
+                    <button class="slider-btn next" onclick="kaydir('rowExploreHome', 1)">›</button>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <!-- KÜTÜPHANEM SAYFASI -->
+    <div id="view-library" class="page-view">
+        <div class="grid-page-wrap">
+            <h1 class="page-main-title">Yerel Kütüphanem</h1>
+            <div class="catalog-grid" id="gridLibrary"></div>
+        </div>
+    </div>
+
+    <!-- İZLEME LİSTEM SAYFASI -->
+    <div id="view-watchlist" class="page-view">
+        <div class="grid-page-wrap">
+            <h1 class="page-main-title">İzleme Listem</h1>
+            <div class="catalog-grid" id="gridWatchlist"></div>
+        </div>
+    </div>
+
+    <!-- KEŞFET SAYFASI -->
+    <div id="view-explore" class="page-view">
+        <div class="grid-page-wrap">
+            <div class="explore-header-row">
+                <h1 class="page-main-title" style="margin-bottom:0;">Keşfet & Popüler Arşiv</h1>
+                <div class="genre-filter-scroll" id="genreFilterBar">
+                    <button class="genre-chip active" id="chip-tumu" onclick="kesfetTuruSec('tumu', this)">Tümü</button>
+                    <button class="genre-chip" id="chip-anime" onclick="kesfetTuruSec('anime', this)">Anime</button>
+                    <button class="genre-chip" id="chip-animasyon" onclick="kesfetTuruSec('animasyon', this)">Animasyon</button>
+                    <button class="genre-chip" id="chip-aksiyon" onclick="kesfetTuruSec('aksiyon', this)">Aksiyon</button>
+                    <button class="genre-chip" id="chip-macera" onclick="kesfetTuruSec('macera', this)">Macera</button>
+                    <button class="genre-chip" id="chip-bilimkurgu" onclick="kesfetTuruSec('bilimkurgu', this)">Bilim Kurgu</button>
+                    <button class="genre-chip" id="chip-komedi" onclick="kesfetTuruSec('komedi', this)">Komedi</button>
+                    <button class="genre-chip" id="chip-dram" onclick="kesfetTuruSec('dram', this)">Dram</button>
+                    <button class="genre-chip" id="chip-gerilim" onclick="kesfetTuruSec('gerilim', this)">Gerilim</button>
+                    <button class="genre-chip" id="chip-korku" onclick="kesfetTuruSec('korku', this)">Korku</button>
+                    <button class="genre-chip" id="chip-suc" onclick="kesfetTuruSec('suc', this)">Suç</button>
+                    <button class="genre-chip" id="chip-fantastik" onclick="kesfetTuruSec('fantastik', this)">Fantastik</button>
+                    <button class="genre-chip" id="chip-romantik" onclick="kesfetTuruSec('romantik', this)">Romantik</button>
+                    <button class="genre-chip" id="chip-gizem" onclick="kesfetTuruSec('gizem', this)">Gizem</button>
+                </div>
+            </div>
+            <div class="catalog-grid" id="gridExplore"></div>
+        </div>
+    </div>
+
+    <!-- ARAMA SAYFASI -->
+    <div id="view-search" class="page-view">
+        <div class="grid-page-wrap">
+            <h1 class="page-main-title">Arama Sonuçları: <span id="searchQueryLabel" style="color:#e50914;"></span></h1>
+            <div class="catalog-grid" id="gridSearch"></div>
+        </div>
+    </div>
+
+    <!-- STREMIO & NETFLIX DETAY SAYFASI -->
+    <div id="view-detail" class="page-view">
+        <div class="detail-page-hero">
+            <div class="detail-hero-bg" id="dHeroBg"></div>
+            <div class="detail-hero-overlay"></div>
+            <div class="detail-hero-content">
+                <button class="btn-detail-back" onclick="detaySayfasindanCik()">← Geri Dön</button>
+                <h1 class="detail-main-title" id="dTitle">Yapım Başlığı</h1>
+                
+                <div class="detail-meta-line">
+                    <span class="score-pill" id="dScore">★ 8.5</span>
+                    <span id="dYear">2009–2015</span>
+                    <span class="meta-dot">•</span>
+                    <span id="dRuntime">25 dk</span>
+                    <span class="meta-dot">•</span>
+                    <span id="dEpTotalTag">6 Sezon</span>
+                </div>
+
+                <div class="detail-tags-row" id="dGenresRow"></div>
+                <div class="detail-cast-row" id="dCastRow"></div>
+
+                <p class="detail-desc" id="dSummary">Özet yükleniyor...</p>
+                
+                <div class="detail-action-buttons">
+                    <button class="btn-hero-play" id="dPlayMainBtn" onclick="ilkBolumuOynat()">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                        <span id="dPlayBtnText">Hemen İzle</span>
+                    </button>
+                    <button class="btn-watchlist-detail" id="dWatchlistBtn" onclick="aktifDiziyiListeyeEkleCikar()">
+                        <span id="dWatchlistIcon">+</span>
+                        <span id="dWatchlistText">Listeme Ekle</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="detail-episodes-section" id="dEpisodesSection">
+            <div class="episodes-header-row">
+                <div class="ep-header-left">
+                    <h2 class="episodes-sec-title">Bölümler</h2>
+                    <button class="btn-download-season" id="btnDownloadSeason" onclick="aktifSezonuIndir()">⬇ Sezon 1'i İndir (1080p)</button>
+                    <button class="btn-delete-season" id="btnDeleteSeason" onclick="aktifSezonuSilOnayAc()" style="display:none;" title="Bu sezona ait indirilmiş tüm bölümleri ve altyazıları diskten sil">🗑 Sezonu Sil</button>
+                </div>
+                <div class="season-selector-tabs" id="seasonTabs"></div>
+            </div>
+            <div class="episodes-grid" id="episodeRows"></div>
+        </div>
+
+        <div class="detail-movie-section" id="dMovieDetailSection" style="display:none;">
+            <div class="movie-detail-card">
+                <div class="movie-poster-col">
+                    <img id="dMoviePosterImg" src="" alt="Film Posteri">
+                </div>
+                <div class="movie-info-col">
+                    <h2 class="movie-section-heading">Film Hakkında</h2>
+                    <p class="movie-full-desc" id="dMovieFullDesc">Özet yükleniyor...</p>
+                    <div class="movie-meta-grid">
+                        <div class="movie-meta-item">
+                            <span class="movie-meta-label">Yönetmen</span>
+                            <span class="movie-meta-value" id="dMovieDirector">—</span>
+                        </div>
+                        <div class="movie-meta-item">
+                            <span class="movie-meta-label">IMDb Puanı</span>
+                            <span class="movie-meta-value" id="dMovieScore">—</span>
+                        </div>
+                        <div class="movie-meta-item">
+                            <span class="movie-meta-label">Süre</span>
+                            <span class="movie-meta-value" id="dMovieRuntime">—</span>
+                        </div>
+                        <div class="movie-meta-item">
+                            <span class="movie-meta-label">Yayın Yılı</span>
+                            <span class="movie-meta-value" id="dMovieYear">—</span>
+                        </div>
+                        <div class="movie-meta-item movie-meta-wide">
+                            <span class="movie-meta-label">Türler</span>
+                            <span class="movie-meta-value" id="dMovieGenres">—</span>
+                        </div>
+                    </div>
+                    <div class="movie-cast-block">
+                        <span class="movie-meta-label">Oyuncu Kadrosu</span>
+                        <div class="movie-cast-grid" id="dMovieCastCards"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="movie-similar-section">
+                <h2 class="movie-similar-title">Benzer Filmler</h2>
+                <div class="netflix-row" id="rowSimilarMovies"></div>
+            </div>
+        </div>
+    </div>
+</main>
+
+<!-- SİLME ONAY MODALI -->
+<div id="deleteConfirmModal" class="modal-backdrop">
+    <div class="confirm-box">
+        <div class="confirm-icon-wrap">🗑</div>
+        <h3 class="confirm-title" id="deleteConfirmTitle">Silme Onayı</h3>
+        <p class="confirm-desc" id="deleteConfirmDesc">Bu içeriği ve bağlı tüm altyazı dosyalarını diskten kalıcı olarak silmek istediğinize emin misiniz?</p>
+        <div class="confirm-actions">
+            <button class="btn-confirm-cancel" onclick="silmeOnayModaliKapat()">İptal</button>
+            <button class="btn-confirm-delete" id="btnConfirmDeleteExec" onclick="silmeIsleminiOnayla()">Kalıcı Olarak Sil</button>
+        </div>
+    </div>
+</div>
+
+<!-- AYARLAR & KLASÖR MODALI -->
+<div id="settingsModal" class="modal-backdrop">
+    <div class="settings-box">
+        <div class="settings-header">
+            <h2>Ayarlar & Kütüphane</h2>
+            <button class="btn-modal-close" onclick="ayarlarModaliKapat()">✕</button>
+        </div>
+        
+        <div class="set-group">
+            <div class="set-label">Yerel Video Klasörü</div>
+            <div class="folder-select-box">
+                <div class="folder-path-text" id="currentFolderPathText">Klasör seçilmedi</div>
+                <button class="btn-change-folder" onclick="ayarlardanKlasorSec()">Klasör Değiştir</button>
+            </div>
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Torrent İstemcisi (qBittorrent / Transmission / uTorrent)</div>
+            <div class="folder-select-box">
+                <div class="folder-path-text" id="torrentClientPathText">Otomatik Algılama (qBittorrent)</div>
+                <button class="btn-change-folder" onclick="ayarlardanTorrentIstemciSec()">İstemci Seç</button>
+            </div>
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Yazı Boyutu: <span id="labelSubSize">26px</span></div>
+            <input type="range" class="set-slider" id="setSubSize" min="18" max="44" step="2" value="26" oninput="ayarGuncelle('sub_size', this.value)">
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Arka Plan Karartması: %<span id="labelSubBg">0</span></div>
+            <input type="range" class="set-slider" id="setSubBg" min="0" max="1" step="0.1" value="0" oninput="ayarGuncelle('sub_bg_opacity', this.value)">
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Metin Rengi</div>
+            <div class="color-options">
+                <div class="color-opt active" style="background: #ffffff;" onclick="renkSec('#ffffff', this)"></div>
+                <div class="color-opt" style="background: #ffd800;" onclick="renkSec('#ffd800', this)"></div>
+                <div class="color-opt" style="background: #00e699;" onclick="renkSec('#00e699', this)"></div>
+            </div>
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Canlı Altyazı Önizlemesi</div>
+            <div class="sub-preview-box">
+                <span id="subPreviewText" style="font-size: 26px; color: #ffffff; font-weight: 700; text-shadow: 0 0 4px #000, 0 2px 4px #000;">Bu bir altyazı önizleme metnidir.</span>
+            </div>
+        </div>
+
+        <div class="set-group">
+            <div class="set-label">Uygulama Güncellemesi</div>
+            <div class="update-box">
+                <div style="font-size: 12px; color: #8e92a4;" id="updateStatusText">Sürüm: v1.0.0 (Güncel)</div>
+                <button class="btn-update-action" id="btnUpdateAction" onclick="manuelGuncellemeKontrol()">Güncellemeleri Denetle</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- OYNATICI -->
+<div id="playerView">
+    <div class="player-top-header player-ui-anim">
+        <div class="player-back-btn" onclick="oynaticiKapat()" title="Geri Dön (ESC)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+        </div>
+        <div class="player-title-info" id="playerTitleInfo">Dizi Başlığı</div>
+        <div style="width: 42px;"></div>
+    </div>
+
+    <div id="customSubtitleOverlay"></div>
+    <button id="skipIntroBtn" class="btn-skip-intro player-ui-anim" onclick="introyuAtla()">İNTROYU ATLA</button>
+    
+    <div id="nextEpToast" class="next-ep-toast player-ui-anim" style="display: none;">
+        <div class="next-ep-toast-left">
+            <div class="next-ep-countdown-label">Sıradaki Bölüme Geçiliyor: <span id="nextEpCountdownSec">10</span>s</div>
+            <div class="next-ep-name" id="nextEpToastName">Bölüm</div>
+            <div class="next-countdown-track"><div class="next-countdown-fill" id="nextCountdownFill"></div></div>
+        </div>
+        <div class="next-ep-toast-right">
+            <button class="btn-next-now" onclick="sonrakiBolumeGec()">Şimdi İzle</button>
+            <button class="btn-next-cancel" onclick="geriSayimiIptalEt()" title="İptal Et">✕</button>
+        </div>
+    </div>
+
+    <div id="hudToast" class="hud-toast">Ses: %80</div>
+
+    <div id="playerDrawer">
+        <div class="drawer-header"><h3 id="drawerDiziBaslik">Bölümler</h3><button class="btn-modal-close" onclick="bolumCekmecesiniKapat()">✕</button></div>
+        <div class="drawer-list" id="drawerEpList"></div>
+    </div>
+
+    <div class="player-bottom-bar player-ui-anim">
+        <div class="timeline-container" id="timelineContainer">
+            <div class="timeline-track"><div class="timeline-fill" id="timelineFill"><div class="timeline-thumb"></div></div></div>
+        </div>
+        <div class="controls-row">
+            <div class="controls-left">
+                <button class="ctrl-btn" id="btnPlayPause" onclick="togglePlayPause()">
+                    <svg id="playIcon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                    <svg id="pauseIcon" viewBox="0 0 24 24" style="display:none;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                </button>
+                <button class="ctrl-btn" onclick="sonrakiBolumeGec()" title="Sonraki Bölüm">
+                    <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2"></line></svg>
+                </button>
+                <div class="volume-box">
+                    <button class="ctrl-btn" onclick="toggleMute()">
+                        <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07" fill="none" stroke="currentColor" stroke-width="2"></path></svg>
+                    </button>
+                    <input type="range" class="vol-slider" id="volSlider" min="0" max="1" step="0.05" value="0.8" oninput="sesAyarla(this.value)">
+                </div>
+                <div class="time-display"><span id="timeCurrent">00:00</span> / <span id="timeDuration">00:00</span></div>
+            </div>
+            <div class="controls-right">
+                <div class="track-menu-wrap" id="upscaleMenuWrap">
+                    <button class="badge-btn" id="btnUpscaleToggle" onclick="upscaleMenusunuAcKapat(event)" title="Gerçek Zamanlı WebGL GPU Görüntü İyileştirme (Anime4K / Sinema CAS)">Görüntü: Otomatik ▾</button>
+                    <div class="track-popup-menu" id="upscalePopupMenu" style="display:none;"></div>
+                </div>
+                <div class="track-menu-wrap" id="audioMenuWrap">
+                    <button class="badge-btn" id="btnAudioToggle" onclick="sesMenusunuAcKapat(event)" style="display:none;">Ses: Varsayılan ▾</button>
+                    <div class="track-popup-menu" id="audioPopupMenu" style="display:none;"></div>
+                </div>
+                <div class="track-menu-wrap" id="subMenuWrap">
+                    <button class="badge-btn" id="btnSubToggle" onclick="altyaziMenusunuAcKapat(event)">Altyazı: Açık ▾</button>
+                    <div class="track-popup-menu" id="subPopupMenu" style="display:none;"></div>
+                </div>
+                <button class="badge-btn" id="btnSpeed" onclick="hizDegistir()">1.0x</button>
+                <button class="ctrl-btn" onclick="bolumCekmecesiniAc()" title="Bölümler">
+                    <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6" stroke="currentColor" stroke-width="2"></line><line x1="8" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="2"></line><line x1="8" y1="18" x2="21" y2="18" stroke="currentColor" stroke-width="2"></line><line x1="3" y1="6" x2="3.01" y2="6" stroke="currentColor" stroke-width="3"></line><line x1="3" y1="12" x2="3.01" y2="12" stroke="currentColor" stroke-width="3"></line><line x1="3" y1="18" x2="3.01" y2="18" stroke="currentColor" stroke-width="3"></line></svg>
+                </button>
+                <button class="ctrl-btn" onclick="tamEkranYap()" title="Tam Ekran (F)">
+                    <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" fill="none" stroke="currentColor" stroke-width="2"></path></svg>
+                </button>
+            </div>
+        </div>
+    </div>
+    <video id="videoElement" crossorigin="anonymous" playsinline></video>
+    <canvas id="webglUpscaleCanvas"></canvas>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
