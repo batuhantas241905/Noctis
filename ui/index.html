@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
     <meta charset="UTF-8">
-    <title>Medya Merkezi</title>
+    <title>Noctis</title>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
 </head>
@@ -10,7 +10,7 @@
 
 <header class="topbar">
     <div class="topbar-left">
-        <div class="brand" onclick="sekmeDegistir('home')"><span class="brand-red">TEMU</span>FLIX</div>
+        <div class="brand" onclick="sekmeDegistir('home')"><span class="brand-red">NOC</span>TIS</div>
         <nav class="nav-links">
             <span class="nav-item active" id="tab-home" onclick="sekmeDegistir('home')">Ana Sayfa</span>
             <span class="nav-item" id="tab-library" onclick="sekmeDegistir('library')">Kütüphanem</span>
@@ -30,6 +30,20 @@
         </button>
     </div>
 </header>
+
+<div id="updateBanner" class="update-banner" style="display:none;">
+    <div class="update-banner-left">
+        <span class="update-banner-badge">YENİ SÜRÜM</span>
+        <div class="update-banner-info">
+            <div class="update-banner-title" id="updateBannerTitle">Noctis güncellemesi mevcut</div>
+            <div class="update-banner-notes" id="updateBannerNotes"></div>
+        </div>
+    </div>
+    <div class="update-banner-actions">
+        <button class="btn-banner-install" id="btnBannerInstall" onclick="guncellemeyiKur()">Güncellemeyi Kur</button>
+        <button class="btn-banner-close" onclick="guncellemeBildiriminiKapat()" title="Kapat">✕</button>
+    </div>
+</div>
 
 <main id="mainContainer">
     <!-- ANA SAYFA -->
@@ -305,7 +319,7 @@
         <div class="set-group">
             <div class="set-label">Uygulama Güncellemesi</div>
             <div class="update-box">
-                <div style="font-size: 12px; color: #8e92a4;" id="updateStatusText">Sürüm: v1.0.0 (Güncel)</div>
+                <div style="font-size: 12px; color: #8e92a4;" id="updateStatusText">Sürüm: v2.1.0 (Güncel)</div>
                 <button class="btn-update-action" id="btnUpdateAction" onclick="manuelGuncellemeKontrol()">Güncellemeleri Denetle</button>
             </div>
         </div>

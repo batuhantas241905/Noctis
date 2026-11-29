@@ -1140,15 +1140,94 @@ function ayarlariUygula() {
     document.getElementById("volSlider").value = savedVol;
 }
 
+function guncellemeBildiriminiKapat() {
+    const banner = document.getElementById("updateBanner");
+    if (banner) banner.style.display = "none";
+}
+
+function guncellemeBildiriminiGoster(upRes) {
+    if (!upRes || !upRes.var) return;
+    bulunanGuncelleme = upRes;
+    const navDot = document.getElementById("updateNavDot");
+    if (navDot) navDot.style.display = "block";
+
+    const txt = document.getElementById("updateStatusText");
+    if (txt) {
+        txt.innerHTML = `<b style="color:#00e699;">Yeni Sürüm Mevcut: ${upRes.yeni_surum}</b>`;
+    }
+    const modalBtn = document.getElementById("btnUpdateAction");
+    if (modalBtn) modalBtn.innerText = "Güncellemeyi Kur";
+
+    const banner = document.getElementById("updateBanner");
+    const bTitle = document.getElementById("updateBannerTitle");
+    const bNotes = document.getElementById("updateBannerNotes");
+    if (bTitle) bTitle.innerText = `Noctis ${upRes.yeni_surum} yayınlandı!`;
+    if (bNotes) bNotes.innerText = (upRes.notlar || "Yeni güncellemeler ve iyileştirmeler hazır.").replace(/\s+/g, " ").trim();
+    if (banner) banner.style.display = "flex";
+}
+
+async function guncellemeyiKur() {
+    if (!bulunanGuncelleme) return;
+    const bannerBtn = document.getElementById("btnBannerInstall");
+    const modalBtn = document.getElementById("btnUpdateAction");
+    const txt = document.getElementById("updateStatusText");
+    if (bannerBtn) {
+        bannerBtn.disabled = true;
+        bannerBtn.innerText = "İndiriliyor...";
+    }
+    if (modalBtn) {
+        modalBtn.disabled = true;
+        modalBtn.innerText = "İndiriliyor...";
+    }
+    if (txt) txt.innerText = "Güncelleme indiriliyor, Noctis hazırlanıyor...";
+
+    try {
+        const sonuc = await pywebview.api.guncellemeyi_baslat(
+            bulunanGuncelleme.asset_url || "",
+            bulunanGuncelleme.release_url || ""
+        );
+        if (sonuc && sonuc.durum === "tarayici_acildi") {
+            if (txt) txt.innerText = sonuc.mesaj || "Sürüm sayfası tarayıcıda açıldı.";
+            hudGoster("Sürüm sayfası tarayıcıda açıldı.");
+            if (bannerBtn) {
+                bannerBtn.disabled = false;
+                bannerBtn.innerText = "Güncellemeyi Kur";
+            }
+            if (modalBtn) {
+                modalBtn.disabled = false;
+                modalBtn.innerText = "Güncellemeyi Kur";
+            }
+        } else if (sonuc && sonuc.durum === "baslatildi") {
+            if (txt) txt.innerText = sonuc.mesaj || "Güncelleme kuruluyor, yeniden başlatılıyor...";
+        } else {
+            if (txt) txt.innerText = (sonuc && sonuc.mesaj) || "Güncelleme başlatılamadı.";
+            if (bannerBtn) {
+                bannerBtn.disabled = false;
+                bannerBtn.innerText = "Güncellemeyi Kur";
+            }
+            if (modalBtn) {
+                modalBtn.disabled = false;
+                modalBtn.innerText = "Güncellemeyi Kur";
+            }
+        }
+    } catch (e) {
+        if (bannerBtn) {
+            bannerBtn.disabled = false;
+            bannerBtn.innerText = "Güncellemeyi Kur";
+        }
+        if (modalBtn) {
+            modalBtn.disabled = false;
+            modalBtn.innerText = "Güncellemeyi Kur";
+        }
+    }
+}
+
 async function manuelGuncellemeKontrol() {
     const btn = document.getElementById("btnUpdateAction");
     const txt = document.getElementById("updateStatusText");
     
     if (bulunanGuncelleme) {
-        btn.innerText = "İndiriliyor...";
-        btn.disabled = true;
-        txt.innerText = "Yeni sürüm indiriliyor, uygulama birazdan yeniden başlatılacak...";
-        await pywebview.api.guncellemeyi_baslat(bulunanGuncelleme.asset_url);
+        await guncellemeyiKur();
         return;
     }
 
@@ -1158,12 +1237,9 @@ async function manuelGuncellemeKontrol() {
     btn.disabled = false;
 
     if (res && res.var) {
-        bulunanGuncelleme = res;
-        document.getElementById("updateNavDot").style.display = "block";
-        txt.innerHTML = `<b style="color:#00e699;">Yeni Sürüm Bulundu: ${res.yeni_surum}</b><br>${res.notlar}`;
-        btn.innerText = "Güncellemeyi İndir ve Yeniden Başlat";
+        guncellemeBildiriminiGoster(res);
     } else {
-        txt.innerText = "Uygulamanız en güncel sürümde (" + (appVerisi.mevcut_surum || "v1.0.0") + ").";
+        txt.innerText = "Uygulamanız en güncel sürümde (v" + ((appVerisi && appVerisi.mevcut_surum) ? appVerisi.mevcut_surum.replace(/^v/i, "") : "2.1.0") + ").";
         btn.innerText = "Tekrar Denetle";
     }
 }
@@ -1925,15 +2001,18 @@ window.addEventListener('pywebviewready', async () => {
         ayarlariUygula();
     }
     veriyiIsle(res);
+    if (res && res.mevcut_surum) {
+        const txt = document.getElementById("updateStatusText");
+        if (txt && !bulunanGuncelleme) {
+            txt.innerText = "Sürüm: v" + String(res.mevcut_surum).replace(/^v/i, "") + " (Güncel)";
+        }
+    }
 
     pywebview.api.guncelleme_denetle().then(upRes => {
         if (upRes && upRes.var) {
-            bulunanGuncelleme = upRes;
-            document.getElementById("updateNavDot").style.display = "block";
-            document.getElementById("updateStatusText").innerHTML = `<b style="color:#00e699;">Yeni Sürüm Mevcut: ${upRes.yeni_surum}</b>`;
-            document.getElementById("btnUpdateAction").innerText = "Güncellemeyi İndir ve Yeniden Başlat";
+            guncellemeBildiriminiGoster(upRes);
         }
-    });
+    }).catch(() => {});
 });
 
 window.arkaPlanKutuphaneYenile = async function() {

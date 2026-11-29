@@ -7,21 +7,21 @@ from pathlib import Path
 
 if sys.platform == "win32":
     _base_appdata = Path(os.environ.get('APPDATA', Path.home()))
-    APPDATA_KLASOR = str(_base_appdata / "Temuflix")
-    DB_YOLU = str(Path(APPDATA_KLASOR) / "temu_netflix.db")
+    APPDATA_KLASOR = str(_base_appdata / "Noctis")
+    DB_YOLU = str(Path(APPDATA_KLASOR) / "noctis.db")
 elif sys.platform == "darwin":
-    DB_YOLU = os.path.expanduser("~/Library/Application Support/Temuflix/temu_netflix.db")
+    DB_YOLU = os.path.expanduser("~/Library/Application Support/Noctis/noctis.db")
     APPDATA_KLASOR = os.path.dirname(DB_YOLU)
 else:
     _base_appdata = Path(os.environ.get('XDG_DATA_HOME', Path.home() / ".local" / "share"))
-    APPDATA_KLASOR = str(_base_appdata / "Temuflix")
-    DB_YOLU = str(Path(APPDATA_KLASOR) / "temu_netflix.db")
+    APPDATA_KLASOR = str(_base_appdata / "Noctis")
+    DB_YOLU = str(Path(APPDATA_KLASOR) / "noctis.db")
 
 os.makedirs(APPDATA_KLASOR, exist_ok=True)
-YEREL_DB_YOLU = str(Path(__file__).resolve().parent / "temu_netflix.db")
+YEREL_DB_YOLU = str(Path(__file__).resolve().parent / "noctis.db")
 
 def _eski_veritabanini_tasi():
-    """İlk açılışta proje dizinindeki dolu veritabanını veya önceki DB konumunu yeni uygulama desteğine kopyalar."""
+    """İlk açılışta eski Temuflix/MedyaMerkezi veya proje dizinindeki dolu veritabanını noctis.db konumuna kopyalar."""
     hedef = Path(DB_YOLU)
     try:
         if hedef.exists() and hedef.stat().st_size > 0:
@@ -30,11 +30,16 @@ def _eski_veritabanini_tasi():
         pass
 
     adaylar = [
+        Path(os.path.expanduser("~/Library/Application Support/Temuflix/temu_netflix.db")),
+        Path(__file__).resolve().parent / "noctis.db",
+        Path.cwd() / "noctis.db",
         Path(__file__).resolve().parent / "temu_netflix.db",
         Path.cwd() / "temu_netflix.db",
     ]
     if getattr(sys, "frozen", False):
-        adaylar.append(Path(sys.executable).resolve().parent / "temu_netflix.db")
+        exe_parent = Path(sys.executable).resolve().parent
+        adaylar.append(exe_parent / "noctis.db")
+        adaylar.append(exe_parent / "temu_netflix.db")
     adaylar.extend([
         Path(os.path.expanduser("~/Library/Application Support/MedyaMerkezi/izleme_gecmisi.db")),
         Path(__file__).resolve().parent / "izleme_gecmisi.db",
@@ -135,6 +140,7 @@ def ayarlari_getir():
         son_klasor = ayarlar.get("son_klasor", "")
         if not son_klasor or not Path(son_klasor).exists():
             yedek_dbler = [
+                Path(os.path.expanduser("~/Library/Application Support/Temuflix/temu_netflix.db")),
                 Path(os.path.expanduser("~/Library/Application Support/MedyaMerkezi/izleme_gecmisi.db")),
                 Path.home() / "MedyaMerkezi" / "izleme_gecmisi.db",
                 Path(__file__).resolve().parent / "izleme_gecmisi.db",

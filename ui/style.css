@@ -42,6 +42,41 @@ body { background-color: #141414; color: #e5e5e5; overflow-x: hidden; min-height
 .btn-icon-nav:hover { background: rgba(255,255,255,0.1); color: #fff; }
 .update-dot { width: 8px; height: 8px; background: #00e699; border-radius: 50%; position: absolute; top: 6px; right: 6px; display: none; }
 
+/* OTOMATİK GÜNCELLEME BİLDİRİM ŞERİDİ */
+.update-banner {
+    position: fixed; top: 74px; left: 48px; right: 48px; z-index: 95;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 12px 18px; border-radius: 10px;
+    background: rgba(22, 24, 30, 0.92); backdrop-filter: blur(16px);
+    border: 1px solid rgba(0, 230, 153, 0.35);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.update-banner-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1; }
+.update-banner-badge {
+    background: #00e699; color: #0b1411; font-size: 10px; font-weight: 900;
+    letter-spacing: 0.6px; padding: 4px 8px; border-radius: 4px; flex-shrink: 0;
+}
+.update-banner-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.update-banner-title { font-size: 13px; font-weight: 800; color: #fff; }
+.update-banner-notes {
+    font-size: 12px; color: #b9becb; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis;
+}
+.update-banner-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.btn-banner-install {
+    background: #e50914; color: #fff; border: none; border-radius: 6px;
+    padding: 8px 16px; font-size: 12.5px; font-weight: 800; cursor: pointer;
+    transition: background 0.2s, transform 0.15s;
+}
+.btn-banner-install:hover:not(:disabled) { background: #ff1e29; transform: translateY(-1px); }
+.btn-banner-install:disabled { opacity: 0.65; cursor: default; }
+.btn-banner-close {
+    background: rgba(255,255,255,0.08); color: #ccc; border: none; width: 28px; height: 28px;
+    border-radius: 50%; font-size: 12px; cursor: pointer; display: flex;
+    align-items: center; justify-content: center; transition: background 0.2s, color 0.2s;
+}
+.btn-banner-close:hover { background: rgba(255,255,255,0.18); color: #fff; }
+
 /* SAYFA GEÇİŞLERİ */
 .page-view { display: none; }
 .page-view.active { display: block; animation: fadeIn 0.2s ease-out; }

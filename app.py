@@ -4,8 +4,10 @@ import sys
 import json
 import time
 import shutil
+import tempfile
 import threading
 import subprocess
+import webbrowser
 from pathlib import Path
 import requests
 import webview
@@ -19,9 +21,8 @@ import database
 import transcoder
 import catalog
 
-MEVCUT_SURUM = "v1.0.3"
-GITHUB_KULLANICI = "batuhantas241905"
-GITHUB_REPO = "medya-oynatici"
+VARSAYILAN_SURUM = "2.1.0"
+VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
 IS_WIN = sys.platform == "win32"
@@ -48,6 +49,52 @@ def kaynak_yolu(*parcalar):
         if os.path.exists(aday):
             return aday
     return adaylar[0]
+
+def _surum_bilgisi_yukle():
+    """Paket içi veya proje dizinindeki version.json dosyasından sürüm ve GitHub repo bilgisini okur."""
+    surum = VARSAYILAN_SURUM
+    repo = VARSAYILAN_REPO
+    try:
+        v_yol = kaynak_yolu("version.json")
+        if os.path.isfile(v_yol):
+            with open(v_yol, "r", encoding="utf-8") as f:
+                veri = json.load(f)
+            if isinstance(veri, dict):
+                v_str = str(veri.get("version") or "").strip().lstrip("vV")
+                r_str = str(veri.get("repo") or "").strip().strip("/")
+                if v_str:
+                    surum = v_str
+                if r_str and "/" in r_str:
+                    repo = r_str
+    except Exception:
+        pass
+    return surum, repo
+
+def _surum_tuplu(tag):
+    """Sürüm metnini karşılaştırılabilir tam sayı demetine çevirir."""
+    temiz = str(tag or "").strip().lstrip("vV")
+    parcalar = re.findall(r"\d+", temiz)
+    return tuple(int(p) for p in parcalar) if parcalar else (0,)
+
+def _surum_daha_yeni_mi(yeni_tag, mevcut):
+    t_yeni = _surum_tuplu(yeni_tag)
+    t_mevcut = _surum_tuplu(mevcut)
+    uzunluk = max(len(t_yeni), len(t_mevcut))
+    t_yeni = t_yeni + (0,) * (uzunluk - len(t_yeni))
+    t_mevcut = t_mevcut + (0,) * (uzunluk - len(t_mevcut))
+    return t_yeni > t_mevcut
+
+def _applications_noctis_icinde_mi():
+    """Uygulamanın macOS /Applications/Noctis.app konumundan çalıştırılıp çalıştırılmadığını kontrol eder."""
+    if not IS_MAC or not getattr(sys, "frozen", False):
+        return False
+    try:
+        exe_real = os.path.realpath(sys.executable)
+        return exe_real.startswith("/Applications/Noctis.app/")
+    except Exception:
+        return False
+
+MEVCUT_SURUM, GITHUB_REPO_TAM = _surum_bilgisi_yukle()
 
 def sistem_koyu_tema_mi():
     """Windows Registry veya macOS defaults üzerinden sistem temasını kontrol eder."""
@@ -485,70 +532,136 @@ class Api:
 
     def guncelleme_denetle(self):
         try:
-            url = f"https://api.github.com/repos/{GITHUB_KULLANICI}/{GITHUB_REPO}/releases/latest"
+            mevcut_surum, repo = _surum_bilgisi_yukle()
+            if not repo:
+                return {"var": False}
+            url = f"https://api.github.com/repos/{repo}/releases/latest"
             headers = {"Accept": "application/vnd.github+json"}
             if GITHUB_TOKEN:
                 headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-            res = requests.get(url, headers=headers, timeout=4)
-            if res.status_code == 200:
-                veri = res.json()
-                yeni_tag = veri.get("tag_name", "")
-                if yeni_tag and yeni_tag != MEVCUT_SURUM:
-                    uygun_uzantilar = (".exe",) if IS_WIN else ((".dmg", ".pkg", ".zip", ".app.zip") if IS_MAC else (".AppImage", ".tar.gz"))
-                    for asset in veri.get("assets", []):
-                        asset_name = asset.get("name", "").lower()
-                        if any(asset_name.endswith(ext.lower()) for ext in uygun_uzantilar):
-                            return {
-                                "var": True,
-                                "yeni_surum": yeni_tag,
-                                "notlar": veri.get("body", "Yeni güncellemeler ve geliştirmeler."),
-                                "asset_url": asset.get("url"),
-                                "asset_name": asset.get("name", "")
-                            }
-            return {"var": False}
+            res = requests.get(url, headers=headers, timeout=5)
+            if res.status_code != 200:
+                return {"var": False}
+            veri = res.json() or {}
+            yeni_tag = str(veri.get("tag_name") or "").strip()
+            if not yeni_tag or not _surum_daha_yeni_mi(yeni_tag, mevcut_surum):
+                return {"var": False}
+
+            zip_adaylar = []
+            for asset in veri.get("assets", []) or []:
+                asset_name = str(asset.get("name") or "")
+                low = asset_name.lower()
+                if not low.endswith(".zip"):
+                    continue
+                dl_url = asset.get("browser_download_url") or asset.get("url") or ""
+                if not dl_url:
+                    continue
+                oncelik = (
+                    ("noctis" in low) * 4
+                    + ("arm64" in low) * 2
+                    + ("mac" in low or "darwin" in low)
+                )
+                zip_adaylar.append((oncelik, dl_url, asset_name))
+
+            zip_adaylar.sort(key=lambda x: x[0], reverse=True)
+            secilen_url = zip_adaylar[0][1] if zip_adaylar else ""
+            secilen_ad = zip_adaylar[0][2] if zip_adaylar else ""
+            release_url = veri.get("html_url") or f"https://github.com/{repo}/releases/latest"
+
+            return {
+                "var": True,
+                "mevcut_surum": mevcut_surum,
+                "yeni_surum": yeni_tag,
+                "notlar": (veri.get("body") or "Yeni güncellemeler ve iyileştirmeler.").strip(),
+                "asset_url": secilen_url,
+                "asset_name": secilen_ad,
+                "release_url": release_url,
+            }
         except Exception:
             return {"var": False}
 
-    def guncellemeyi_baslat(self, asset_url):
+    def guncellemeyi_baslat(self, asset_url="", release_url=""):
         try:
+            _, repo = _surum_bilgisi_yukle()
+            hedef_release_url = str(release_url or f"https://github.com/{repo}/releases/latest").strip()
+
+            # /Applications/Noctis.app dışındaysa veya .zip dosyası yoksa tarayıcıda release sayfasını aç
+            if not _applications_noctis_icinde_mi() or not asset_url:
+                try:
+                    if not webbrowser.open(hedef_release_url):
+                        dosya_veya_url_ac(hedef_release_url)
+                except Exception:
+                    dosya_veya_url_ac(hedef_release_url)
+                return {"durum": "tarayici_acildi", "mesaj": "Sürüm sayfası tarayıcıda açıldı."}
+
             headers = {"Accept": "application/octet-stream"}
             if GITHUB_TOKEN:
                 headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-            res = requests.get(asset_url, headers=headers, stream=True, timeout=60)
-            if res.status_code == 200:
-                hedef_dizin = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-                if IS_WIN:
-                    yeni_exe_yolu = hedef_dizin / "yeni_surum.exe"
-                    with open(yeni_exe_yolu, "wb") as f:
-                        for chunk in res.iter_content(chunk_size=1024 * 64):
-                            if chunk:
-                                f.write(chunk)
+            res = requests.get(asset_url, headers=headers, stream=True, timeout=120)
+            if res.status_code != 200:
+                webbrowser.open(hedef_release_url)
+                return {"durum": "tarayici_acildi", "mesaj": "İndirme başarısız olduğu için sürüm sayfası tarayıcıda açıldı."}
 
-                    mevcut_exe = Path(sys.executable) if getattr(sys, 'frozen', False) else (hedef_dizin / "MedyaMerkezi.exe")
-                    bat_icerik = f"""@echo off
-timeout /t 1 /nobreak > nul
-move /y "{yeni_exe_yolu}" "{mevcut_exe}"
-start "" "{mevcut_exe}"
-del "%~f0"
+            tmp_kok = Path(tempfile.gettempdir()) / f"noctis_update_{int(time.time() * 1000)}"
+            extract_dir = tmp_kok / "extracted"
+            os.makedirs(extract_dir, exist_ok=True)
+            zip_yolu = tmp_kok / "Noctis_update.zip"
+
+            with open(zip_yolu, "wb") as f:
+                for chunk in res.iter_content(chunk_size=1024 * 64):
+                    if chunk:
+                        f.write(chunk)
+
+            cikti = subprocess.run(["ditto", "-xk", str(zip_yolu), str(extract_dir)], capture_output=True)
+            if cikti.returncode != 0:
+                cikti_unzip = subprocess.run(["unzip", "-q", "-o", str(zip_yolu), "-d", str(extract_dir)], capture_output=True)
+                if cikti_unzip.returncode != 0:
+                    shutil.rmtree(tmp_kok, ignore_errors=True)
+                    webbrowser.open(hedef_release_url)
+                    return {"durum": "tarayici_acildi", "mesaj": "Arşiv açılamadığı için sürüm sayfası açıldı."}
+
+            yeni_app = None
+            for aday in extract_dir.rglob("*.app"):
+                if aday.name == "Noctis.app":
+                    yeni_app = aday
+                    break
+                if yeni_app is None:
+                    yeni_app = aday
+
+            if not yeni_app or not yeni_app.is_dir():
+                shutil.rmtree(tmp_kok, ignore_errors=True)
+                webbrowser.open(hedef_release_url)
+                return {"durum": "tarayici_acildi", "mesaj": "Paket içinde Noctis.app bulunamadı, tarayıcıda açıldı."}
+
+            transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+            script_yolu = tmp_kok / "apply_update.sh"
+            script_icerik = f"""#!/bin/bash
+sleep 1
+rm -rf "/Applications/Noctis.app"
+mv "{yeni_app}" "/Applications/Noctis.app"
+xattr -cr "/Applications/Noctis.app"
+open -a "/Applications/Noctis.app"
+rm -rf "{tmp_kok}"
 """
-                    bat_yolu = mevcut_exe.parent / "guncelle.bat"
-                    with open(bat_yolu, "w", encoding="utf-8") as f:
-                        f.write(bat_icerik)
+            with open(script_yolu, "w", encoding="utf-8") as sf:
+                sf.write(script_icerik)
+            os.chmod(script_yolu, 0o755)
 
-                    subprocess.Popen(["cmd.exe", "/c", str(bat_yolu)], shell=True, **SUBPROCESS_FLAGS)
-                    os._exit(0)
-                    return True
-                else:
-                    indirilen_paket = hedef_dizin / "MedyaMerkezi_Guncelleme.dmg"
-                    with open(indirilen_paket, "wb") as f:
-                        for chunk in res.iter_content(chunk_size=1024 * 64):
-                            if chunk:
-                                f.write(chunk)
-                    dosya_veya_url_ac(indirilen_paket)
-                    return True
-            return False
+            subprocess.Popen(
+                ["/bin/bash", str(script_yolu)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            threading.Timer(0.3, lambda: os._exit(0)).start()
+            return {"durum": "baslatildi", "mesaj": "Güncelleme uygulanıyor, Noctis yeniden başlatılıyor..."}
         except Exception:
-            return False
+            try:
+                _, repo = _surum_bilgisi_yukle()
+                webbrowser.open(str(release_url or f"https://github.com/{repo}/releases/latest"))
+            except Exception:
+                pass
+            return {"durum": "tarayici_acildi", "mesaj": "Sürüm sayfası tarayıcıda açıldı."}
 
     def ayar_kaydet(self, k, v): return database.ayar_kaydet(k, v)
     def son_saniyeyi_getir(self, yol): return database.son_saniyeyi_getir(yol)
@@ -601,7 +714,7 @@ if __name__ == '__main__':
     api = Api()
     tam_html = arayuz_hazirla()
     window = webview.create_window(
-        'Medya Merkezi',
+        'Noctis',
         html=tam_html,
         js_api=api,
         width=1340,
