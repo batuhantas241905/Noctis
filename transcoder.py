@@ -1015,8 +1015,86 @@ def _gomulu_altyazi_vtt_yolu(tam_yol, stream_idx=None, sub_ord=0):
     dosya_adi = f"sub_{stream_idx}.vtt" if stream_idx is not None else f"sub_ord_{sub_ord}.vtt"
     return os.path.join(klasor, dosya_adi)
 
-def _tek_altyazi_ffmpeg_cikar(ffmpeg_bin, tam_yol, map_target, vtt_hedef, timeout_sn=45):
-    """Tek bir gömülü altyazı akışını FFmpeg ile .vtt olarak geçici dosyaya çıkarıp atomik olarak taşır."""
+def _zaman_etiketi_saniyeye(zaman_str):
+    parcalar = str(zaman_str or "").strip().replace(",", ".").split(":")
+    if len(parcalar) == 3:
+        return int(parcalar[0]) * 3600 + int(parcalar[1]) * 60 + float(parcalar[2])
+    if len(parcalar) == 2:
+        return int(parcalar[0]) * 60 + float(parcalar[1])
+    return 0.0
+
+def _saniye_vtt_etiketine(saniye):
+    ms_toplam = max(0, int(round(float(saniye) * 1000.0)))
+    saat, kalan = divmod(ms_toplam, 3600_000)
+    dakika, kalan = divmod(kalan, 60_000)
+    sn, ms = divmod(kalan, 1000)
+    return f"{saat:02d}:{dakika:02d}:{sn:02d}.{ms:03d}"
+
+def _video_baslangic_ofseti_getir(tam_yol, probe_data=None):
+    """FFprobe üzerinden video akışının start_time başlangıç ofsetini saniye cinsinden döndürür."""
+    streams = probe_data.get("streams") if isinstance(probe_data, dict) else None
+    if streams is None:
+        ffprobe_bin = _binary_bul("ffprobe")
+        try:
+            cmd = [
+                ffprobe_bin, "-v", "quiet", "-print_format", "json",
+                "-show_streams", "-select_streams", "v:0", os.path.normpath(tam_yol)
+            ]
+            res = subprocess.run(cmd, timeout=6, capture_output=True, **SUBPROCESS_FLAGS)
+            data = json.loads(res.stdout.decode("utf-8", errors="ignore") or "{}")
+            streams = data.get("streams") or []
+        except Exception:
+            streams = []
+
+    for st in streams:
+        if st.get("codec_type") == "video":
+            raw = st.get("start_time")
+            try:
+                val = float(raw)
+                if val == val and abs(val) < 86400.0:
+                    return val
+            except Exception:
+                pass
+            break
+    return 0.0
+
+def _vtt_zaman_hizala(vtt_path, offset_sn):
+    """Çıkarılan .vtt dosyasındaki tüm zaman damgalarını video start_time ofsetiyle (-offset_sn) hizalar."""
+    try:
+        ofset = float(offset_sn or 0.0)
+    except Exception:
+        return
+    if not vtt_path or not os.path.isfile(vtt_path) or abs(ofset) < 0.005:
+        return
+
+    zaman_satir_re = re.compile(r"^((?:\d{1,3}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{1,3}:)?\d{2}:\d{2}\.\d{3})(.*)$")
+    try:
+        with open(vtt_path, "r", encoding="utf-8", errors="replace") as f:
+            satirlar = f.read().splitlines()
+
+        degisti = False
+        yeni_satirlar = []
+        for satir in satirlar:
+            m = zaman_satir_re.match(satir.strip())
+            if not m:
+                yeni_satirlar.append(satir)
+                continue
+            bas = _zaman_etiketi_saniyeye(m.group(1))
+            bit = _zaman_etiketi_saniyeye(m.group(2))
+            yeni_bas = max(0.0, bas - ofset)
+            yeni_bit = max(yeni_bas + 0.05, bit - ofset)
+            kuyruk = m.group(3) or ""
+            yeni_satirlar.append(f"{_saniye_vtt_etiketine(yeni_bas)} --> {_saniye_vtt_etiketine(yeni_bit)}{kuyruk}")
+            degisti = True
+
+        if degisti:
+            with open(vtt_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(yeni_satirlar) + "\n")
+    except Exception:
+        pass
+
+def _tek_altyazi_ffmpeg_cikar(ffmpeg_bin, tam_yol, map_target, vtt_hedef, timeout_sn=45, video_offset=0.0):
+    """Tek bir gömülü altyazı akışını FFmpeg ile .vtt olarak geçici dosyaya çıkarır, video ofsetiyle hizalar ve atomik taşır."""
     os.makedirs(os.path.dirname(vtt_hedef), exist_ok=True)
     tmp_vtt = f"{vtt_hedef}.{uuid.uuid4().hex[:6]}.tmp.vtt"
     cmd = [
@@ -1039,6 +1117,7 @@ def _tek_altyazi_ffmpeg_cikar(ffmpeg_bin, tam_yol, map_target, vtt_hedef, timeou
             if err_txt:
                 print(f"[FFmpeg-Subtitle STDERR] {err_txt}", file=sys.stderr, flush=True)
         if os.path.isfile(tmp_vtt) and os.path.getsize(tmp_vtt) > 20:
+            _vtt_zaman_hizala(tmp_vtt, video_offset)
             os.replace(tmp_vtt, vtt_hedef)
             return True
     except Exception as e:
@@ -1303,10 +1382,114 @@ def _harici_dosya_izlerini_tara(tam_yol, vtt_olustur=False):
             })
     return sonuc
 
+_SURUM_GENEL_TOKENLER = {
+    "1080p", "2160p", "720p", "480p", "4k", "uhd", "x265", "x264", "h265", "h264",
+    "hevc", "avc", "10bit", "8bit", "hdr", "hdr10", "dv", "dovi", "bluray", "bdrip",
+    "brrip", "remux", "web", "dl", "webdl", "webrip", "hdtv", "aac", "ac3", "eac3",
+    "ddp", "ddp5", "dts", "atmos", "truehd", "flac", "dual", "multi", "mkv", "mp4",
+    "avi", "proper", "repack", "extended", "uncut", "internal", "sub", "subs",
+}
+
+def _video_surum_profili(tam_yol):
+    """Video dosya adından sürüm kaynağını (BluRay/WEB-DL/WEBRip), çözünürlüğü, etiketleri ve release grubunu çıkarır."""
+    ad = os.path.splitext(os.path.basename(str(tam_yol or "")))[0].lower()
+    kaynak = ""
+    if re.search(r"\b(bluray|blu-ray|bdrip|brrip|remux)\b", ad):
+        kaynak = "bluray"
+    elif re.search(r"\b(web-?dl)\b", ad):
+        kaynak = "web-dl"
+    elif re.search(r"\b(web-?rip)\b", ad):
+        kaynak = "webrip"
+    elif re.search(r"\b(hdtv)\b", ad):
+        kaynak = "hdtv"
+
+    cozunurluk = ""
+    for res_tag in ("2160p", "1080p", "720p"):
+        if re.search(rf"\b{res_tag}\b", ad):
+            cozunurluk = res_tag
+            break
+
+    etiketler = set()
+    for et in ("x265", "hevc", "h265", "x264", "h264", "10bit", "hdr", "amzn", "nf", "dsnp", "hmax", "atvp", "remux"):
+        if re.search(rf"\b{et}\b", ad):
+            etiketler.add(et)
+
+    grup = ""
+    m_end = re.search(r"-([a-z0-9]{2,18})(?:\[[^\]]+\])?$", ad)
+    if m_end and m_end.group(1) not in _SURUM_GENEL_TOKENLER and not re.fullmatch(r"s?\d+e?\d*", m_end.group(1)):
+        grup = m_end.group(1)
+    else:
+        for m_br in re.findall(r"\[([a-z0-9]{2,18})\]", ad):
+            if m_br not in _SURUM_GENEL_TOKENLER:
+                grup = m_br
+                break
+
+    kelimeler = {
+        tok for tok in re.findall(r"[a-z0-9]+", ad)
+        if len(tok) >= 3 and tok not in _SURUM_GENEL_TOKENLER and not re.fullmatch(r"s?\d+e?\d+", tok)
+    }
+    return {
+        "kaynak": kaynak,
+        "cozunurluk": cozunurluk,
+        "etiketler": etiketler,
+        "grup": grup,
+        "kelimeler": kelimeler,
+    }
+
+def _opensubtitles_aday_puanla(aday, profil):
+    """OpenSubtitles adayını video dosya adındaki sürüm/kaynak/çözünürlük/grup sinyallerine göre puanlar."""
+    parcalar = []
+    for k in ("title", "name", "filename", "release", "SubFileName", "id", "url"):
+        val = aday.get(k)
+        if val:
+            parcalar.append(urllib.parse.unquote(str(val)))
+    metin = " ".join(parcalar).lower()
+    if not metin:
+        return 0
+
+    puan = 0
+    grup = profil.get("grup") or ""
+    if grup and re.search(rf"(?<![a-z0-9]){re.escape(grup)}(?![a-z0-9])", metin):
+        puan += 100
+
+    aday_kaynak = ""
+    if re.search(r"\b(bluray|blu-ray|bdrip|brrip|remux)\b", metin):
+        aday_kaynak = "bluray"
+    elif re.search(r"\b(web-?dl)\b", metin):
+        aday_kaynak = "web-dl"
+    elif re.search(r"\b(web-?rip)\b", metin):
+        aday_kaynak = "webrip"
+    elif re.search(r"\b(hdtv)\b", metin):
+        aday_kaynak = "hdtv"
+
+    hedef_kaynak = profil.get("kaynak") or ""
+    if hedef_kaynak and aday_kaynak:
+        if aday_kaynak == hedef_kaynak:
+            puan += 50
+        else:
+            puan -= 30
+
+    coz = profil.get("cozunurluk") or ""
+    if coz and re.search(rf"\b{re.escape(coz)}\b", metin):
+        puan += 20
+
+    for et in profil.get("etiketler") or ():
+        if re.search(rf"\b{re.escape(et)}\b", metin):
+            puan += 10
+
+    extra = 0
+    for kel in profil.get("kelimeler") or ():
+        if kel in metin:
+            extra += 3
+            if extra >= 15:
+                break
+    return puan + extra
+
 def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, item_type=None):
     """
     Dosyada metin tabanlı gömülü altyazı bulunmadığında OpenSubtitles Stremio v3
-    üzerinden İngilizce ve varsa Türkçe .srt altyazılarını indirip .vtt olarak HLS klasörüne kaydeder.
+    üzerinden video dosya adıyla (BluRay/WEB-DL/1080p/grup) en uyumlu İngilizce ve Türkçe
+    altyazıları seçip indirir ve .vtt olarak HLS klasörüne kaydeder.
     """
     temiz_id = str(imdb_id or "").strip()
     if not temiz_id.startswith("tt"):
@@ -1335,19 +1518,24 @@ def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, it
     if not isinstance(ham_list, list) or not ham_list:
         return []
 
+    profil = _video_surum_profili(tam_yol)
     hedef_gruplar = {"eng": [], "tur": []}
-    for item in ham_list:
+    for sira, item in enumerate(ham_list):
         if not isinstance(item, dict) or not item.get("url"):
             continue
+        puan = _opensubtitles_aday_puanla(item, profil)
         l_raw = str(item.get("lang") or item.get("language") or "").strip().lower()
         if l_raw in ("eng", "en", "en-us", "en-gb", "english"):
-            hedef_gruplar["eng"].append(item)
+            hedef_gruplar["eng"].append((puan, -sira, item))
         elif l_raw in ("tur", "tr", "turkish", "türkçe"):
-            hedef_gruplar["tur"].append(item)
+            hedef_gruplar["tur"].append((puan, -sira, item))
+
+    hedef_gruplar["eng"].sort(key=lambda x: (x[0], x[1]), reverse=True)
+    hedef_gruplar["tur"].sort(key=lambda x: (x[0], x[1]), reverse=True)
 
     indirilenler = []
-    for dil_kodu, adaylar in (("eng", hedef_gruplar["eng"]), ("tur", hedef_gruplar["tur"])):
-        for idx, aday in enumerate(adaylar[:3]):
+    for dil_kodu, sirali_adaylar in (("eng", hedef_gruplar["eng"]), ("tur", hedef_gruplar["tur"])):
+        for idx, (_, _, aday) in enumerate(sirali_adaylar[:5]):
             sub_url = aday.get("url")
             if not sub_url:
                 continue
@@ -1391,8 +1579,8 @@ def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, it
 
     return indirilenler
 
-def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks):
-    """Tespit edilen tüm metin tabanlı gömülü altyazıları tek bir FFmpeg komutunda eşzamanlı .vtt'ye dönüştürür."""
+def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks, video_offset=0.0):
+    """Tespit edilen tüm metin tabanlı gömülü altyazıları tek bir FFmpeg komutunda eşzamanlı .vtt'ye dönüştürür ve video ofsetiyle hizalar."""
     if not embedded_tracks:
         return []
     norm_yol = os.path.normpath(tam_yol)
@@ -1436,6 +1624,7 @@ def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks):
         for tr, vtt_hedef, tmp_vtt in gecici_yollar:
             if os.path.isfile(tmp_vtt) and os.path.getsize(tmp_vtt) > 20:
                 try:
+                    _vtt_zaman_hizala(tmp_vtt, video_offset)
                     os.replace(tmp_vtt, vtt_hedef)
                 except Exception:
                     pass
@@ -1448,7 +1637,10 @@ def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks):
         for tr in eksikler:
             vtt_hedef = tr["vtt_path"]
             if not (os.path.isfile(vtt_hedef) and os.path.getsize(vtt_hedef) > 20):
-                _tek_altyazi_ffmpeg_cikar(ffmpeg_bin, norm_yol, f"0:{tr['stream_index']}", vtt_hedef, timeout_sn=45)
+                _tek_altyazi_ffmpeg_cikar(
+                    ffmpeg_bin, norm_yol, f"0:{tr['stream_index']}", vtt_hedef,
+                    timeout_sn=45, video_offset=video_offset
+                )
 
     hazirlar = []
     for tr in embedded_tracks:
@@ -1463,8 +1655,8 @@ def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks):
 def altyazilari_arka_planda_hazirla(tam_yol, imdb_id=None, season=None, episode=None, item_type=None):
     """
     Video oynatmaya başladıktan hemen sonra ayrı arka plan iş parçacığında:
-    1) Harici ve metin tabanlı gömülü altyazıları tek FFmpeg geçişinde .vtt olarak çıkarır,
-    2) Hiç metin tabanlı gömülü altyazı yoksa OpenSubtitles Stremio v3'ten (ENG/TUR) indirir.
+    1) Harici ve metin tabanlı gömülü altyazıları video start_time ofsetiyle hizalayıp tek FFmpeg geçişinde .vtt'ye çevirir,
+    2) Dosyada hiç metin tabanlı gömülü altyazı yoksa OpenSubtitles v3'ten dosya adıyla en uyumlu altyazıları indirir.
     """
     if not tam_yol:
         return {"durum": "yok", "tracks": [], "kaynak": "yok"}
@@ -1495,9 +1687,11 @@ def altyazilari_arka_planda_hazirla(tam_yol, imdb_id=None, season=None, episode=
                 "-show_streams", norm_yol
             ]
             gomulu_adaylar = []
+            video_offset = 0.0
             try:
                 res_probe = subprocess.run(cmd, timeout=10, capture_output=True, **SUBPROCESS_FLAGS)
                 probe_data = json.loads(res_probe.stdout.decode("utf-8", errors="ignore") or "{}")
+                video_offset = _video_baslangic_ofseti_getir(norm_yol, probe_data)
                 s_idx = 0
                 for stream in probe_data.get("streams", []):
                     if stream.get("codec_type") != "subtitle":
@@ -1533,15 +1727,15 @@ def altyazilari_arka_planda_hazirla(tam_yol, imdb_id=None, season=None, episode=
 
             gomulu_hazirlar = []
             if gomulu_adaylar:
-                gomulu_hazirlar = _coklu_gomulu_altyazi_cikar(norm_yol, gomulu_adaylar)
+                gomulu_hazirlar = _coklu_gomulu_altyazi_cikar(norm_yol, gomulu_adaylar, video_offset=video_offset)
                 if gomulu_hazirlar:
                     tum_izler.extend(gomulu_hazirlar)
                     with _SUB_EXTRACT_LOCK:
                         if norm_yol in _SUB_STATE:
                             _SUB_STATE[norm_yol]["tracks"] = list(tum_izler)
 
-            # Gömülü metin altyazısı yoksa (veya boşsa) OpenSubtitles v3'ten indir
-            if not gomulu_hazirlar:
+            # Yalnızca dosyada hiç metin tabanlı gömülü altyazı izi yoksa OpenSubtitles v3 sorgula
+            if not gomulu_adaylar:
                 os_izler = _opensubtitles_altyazi_indir(norm_yol, imdb_id, season, episode, item_type)
                 if os_izler:
                     tum_izler.extend(os_izler)
@@ -1718,7 +1912,11 @@ def altyazi_izi_yukle(tam_yol, sub_id=None, sub_tracks=None, bekleme_sn=30.0):
         if not os.path.isfile(vtt_hedef) or os.path.getsize(vtt_hedef) <= 20:
             ffmpeg_bin = _binary_bul("ffmpeg")
             map_target = f"0:{stream_idx}" if stream_idx is not None else f"0:s:{sub_ord}"
-            _tek_altyazi_ffmpeg_cikar(ffmpeg_bin, tam_yol, map_target, vtt_hedef, timeout_sn=45)
+            video_offset = _video_baslangic_ofseti_getir(tam_yol)
+            _tek_altyazi_ffmpeg_cikar(
+                ffmpeg_bin, tam_yol, map_target, vtt_hedef,
+                timeout_sn=45, video_offset=video_offset
+            )
 
         if os.path.isfile(vtt_hedef) and os.path.getsize(vtt_hedef) > 20:
             res = _altyazi_oku(vtt_hedef, etiket)

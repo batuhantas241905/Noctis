@@ -1,5 +1,6 @@
 import os
 import sys
+import math
 import shutil
 import sqlite3
 import json
@@ -19,6 +20,13 @@ else:
 
 os.makedirs(APPDATA_KLASOR, exist_ok=True)
 YEREL_DB_YOLU = str(Path(__file__).resolve().parent / "noctis.db")
+
+def _db_baglan():
+    """WAL modu ve synchronous=NORMAL etkinleştirilmiş SQLite bağlantısı döndürür."""
+    conn = sqlite3.connect(DB_YOLU, timeout=10.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    return conn
 
 def _eski_veritabanini_tasi():
     """İlk açılışta eski Temuflix/MedyaMerkezi veya proje dizinindeki dolu veritabanını noctis.db konumuna kopyalar."""
@@ -61,7 +69,7 @@ def _eski_veritabanini_tasi():
             continue
 
 def veritabani_hazirla():
-    with sqlite3.connect(DB_YOLU) as conn:
+    with _db_baglan() as conn:
         c = conn.cursor()
         c.execute("PRAGMA table_info(izleme)")
         mevcut = [row[1] for row in c.fetchall()]
@@ -72,12 +80,15 @@ def veritabani_hazirla():
                     dosya_yolu TEXT PRIMARY KEY,
                     kaldigi_saniye REAL DEFAULT 0,
                     toplam_saniye REAL DEFAULT 1,
+                    altyazi_gecikmesi REAL DEFAULT 0,
                     guncelleme_tarihi TEXT DEFAULT ''
                 )
             """)
         else:
             if "toplam_saniye" not in mevcut:
                 c.execute("ALTER TABLE izleme ADD COLUMN toplam_saniye REAL DEFAULT 1")
+            if "altyazi_gecikmesi" not in mevcut:
+                c.execute("ALTER TABLE izleme ADD COLUMN altyazi_gecikmesi REAL DEFAULT 0")
             if "guncelleme_tarihi" not in mevcut:
                 c.execute("ALTER TABLE izleme ADD COLUMN guncelleme_tarihi TEXT DEFAULT ''")
 
@@ -266,9 +277,22 @@ def izleme_listesini_getir():
         return []
 
 def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye):
+    if not dosya_yolu:
+        return False
+    try:
+        sn = float(kaldigi_saniye)
+        top = float(toplam_saniye)
+    except Exception:
+        return False
+    # 0 veya NaN/Inf değerleriyle mevcut kayıtlı ilerlemeyi asla ezme
+    if math.isnan(sn) or math.isinf(sn) or sn <= 0.0:
+        return False
+    if math.isnan(top) or math.isinf(top) or top <= 0.0:
+        top = 1.0
+
     try:
         tam_yol = os.path.normpath(dosya_yolu)
-        with sqlite3.connect(DB_YOLU) as conn:
+        with _db_baglan() as conn:
             c = conn.cursor()
             c.execute("""
                 INSERT INTO izleme (dosya_yolu, kaldigi_saniye, toplam_saniye, guncelleme_tarihi)
@@ -277,7 +301,7 @@ def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye):
                     kaldigi_saniye=excluded.kaldigi_saniye,
                     toplam_saniye=CASE WHEN excluded.toplam_saniye > 5 THEN excluded.toplam_saniye ELSE izleme.toplam_saniye END,
                     guncelleme_tarihi=strftime('%Y-%m-%d %H:%M:%f', 'now')
-            """, (tam_yol, float(kaldigi_saniye), float(toplam_saniye if toplam_saniye > 0 else 1)))
+            """, (tam_yol, sn, top))
             conn.commit()
         return True
     except Exception:
@@ -286,13 +310,53 @@ def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye):
 def son_saniyeyi_getir(dosya_yolu):
     try:
         tam_yol = os.path.normpath(dosya_yolu)
-        with sqlite3.connect(DB_YOLU) as conn:
+        with _db_baglan() as conn:
             c = conn.cursor()
             c.execute("SELECT kaldigi_saniye FROM izleme WHERE dosya_yolu=?", (tam_yol,))
             row = c.fetchone()
             return float(row[0]) if row else 0.0
     except Exception:
         return 0.0
+
+def altyazi_gecikmesi_getir(dosya_yolu):
+    """Belirli bir video dosyası için kayıtlı altyazı gecikme değerini (saniye) döndürür."""
+    if not dosya_yolu:
+        return 0.0
+    try:
+        tam_yol = os.path.normpath(dosya_yolu)
+        with _db_baglan() as conn:
+            c = conn.cursor()
+            c.execute("SELECT altyazi_gecikmesi FROM izleme WHERE dosya_yolu=?", (tam_yol,))
+            row = c.fetchone()
+            if row and row[0] is not None:
+                val = float(row[0])
+                if not math.isnan(val) and not math.isinf(val):
+                    return val
+        return 0.0
+    except Exception:
+        return 0.0
+
+def altyazi_gecikmesi_kaydet(dosya_yolu, gecikme_sn):
+    """Belirli bir video dosyası için altyazı gecikmesini (kaldigi_saniye bilgisini bozmadan) saklar."""
+    if not dosya_yolu:
+        return False
+    try:
+        val = float(gecikme_sn)
+        if math.isnan(val) or math.isinf(val):
+            return False
+        tam_yol = os.path.normpath(dosya_yolu)
+        with _db_baglan() as conn:
+            c = conn.cursor()
+            c.execute("""
+                INSERT INTO izleme (dosya_yolu, kaldigi_saniye, toplam_saniye, altyazi_gecikmesi, guncelleme_tarihi)
+                VALUES (?, 0, 1, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+                ON CONFLICT(dosya_yolu) DO UPDATE SET
+                    altyazi_gecikmesi=excluded.altyazi_gecikmesi
+            """, (tam_yol, val))
+            conn.commit()
+        return True
+    except Exception:
+        return False
 
 def izleme_kaydi_sil(dosya_yollari):
     """Silinen bir veya birden fazla video dosyasının izleme geçmişi kaydını veritabanından anında siler."""
@@ -301,7 +365,7 @@ def izleme_kaydi_sil(dosya_yollari):
     if isinstance(dosya_yollari, (str, Path)):
         dosya_yollari = [str(dosya_yollari)]
     try:
-        with sqlite3.connect(DB_YOLU) as conn:
+        with _db_baglan() as conn:
             c = conn.cursor()
             for yol in dosya_yollari:
                 if not yol:

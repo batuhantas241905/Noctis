@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR"
 
 VENV_PYTHON="$SCRIPT_DIR/.venv/bin/python"
 VENV_PYINSTALLER="$SCRIPT_DIR/.venv/bin/pyinstaller"
-APP_VERSION="2.1.1"
+APP_VERSION="2.1.2"
 LOGO_PNG="$SCRIPT_DIR/ui/logo.png"
 ICNS_PATH="$SCRIPT_DIR/Noctis.icns"
 

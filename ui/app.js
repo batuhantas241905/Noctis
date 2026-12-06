@@ -27,6 +27,9 @@ let kullaniciAltyaziSecti = false;
 let aktifYapimKey = null;
 let aktifYapimAyarlari = {};
 let kayitliAltyaziUygulandi = false;
+let aktifAltyaziGecikmesi = 0.0;
+let aktifHamCues = [];
+let sonPeriyodikKayitMs = 0;
 let whisperUretimSuruyor = false;
 let countdownRemaining = 10;
 let countdownInterval = null;
@@ -102,17 +105,171 @@ function altyaziVeZamanGuncelle() {
     }
 }
 
+function altyaziGecikmeMetni(sn) {
+    const val = Math.round((Number(sn) || 0) * 10) / 10;
+    if (Math.abs(val) < 0.05) return "0.0s";
+    return (val > 0 ? "+" : "") + val.toFixed(1) + "s";
+}
+
+function textTrackCuelariniKaydir(track, gecikme) {
+    try {
+        if (!track || !track.cues) return;
+        const g = Number(gecikme) || 0.0;
+        for (let i = 0; i < track.cues.length; i++) {
+            const cue = track.cues[i];
+            if (typeof cue._origStart !== "number") cue._origStart = cue.startTime;
+            if (typeof cue._origEnd !== "number") cue._origEnd = cue.endTime;
+            const yeniStart = Math.max(0, cue._origStart + g);
+            const yeniEnd = Math.max(yeniStart + 0.05, cue._origEnd + g);
+            cue.startTime = yeniStart;
+            cue.endTime = yeniEnd;
+        }
+    } catch (e) {}
+}
+
+function altyaziGecikmesiniUygula(yeniGecikme) {
+    const temiz = Math.round((Number(yeniGecikme) || 0) * 10) / 10;
+    aktifAltyaziGecikmesi = temiz;
+
+    if (videoElement && videoElement.textTracks) {
+        for (let i = 0; i < videoElement.textTracks.length; i++) {
+            textTrackCuelariniKaydir(videoElement.textTracks[i], temiz);
+        }
+    }
+
+    if (aktifHamCues.length > 0) {
+        aktifCues = aktifHamCues.map(c => {
+            const s = Math.max(0, c.start + temiz);
+            const e = Math.max(s + 0.05, c.end + temiz);
+            return { start: s, end: e, text: c.text };
+        });
+    }
+
+    const valEl = document.getElementById("subDelayValue");
+    if (valEl) valEl.innerText = altyaziGecikmeMetni(temiz);
+    textTracksSenkronizeEt();
+    altyaziVeZamanGuncelle();
+}
+
+function altyaziGecikmesiAyarla(delta, sifirla = false) {
+    const yeni = sifirla ? 0.0 : Math.round((aktifAltyaziGecikmesi + delta) * 10) / 10;
+    altyaziGecikmesiniUygula(yeni);
+    try {
+        if (aktifBolum && aktifBolum.tam_yol && window.pywebview && pywebview.api && pywebview.api.altyazi_gecikmesi_kaydet) {
+            pywebview.api.altyazi_gecikmesi_kaydet(aktifBolum.tam_yol, yeni);
+        }
+    } catch (e) {}
+    hudGoster("Altyazı Gecikmesi: " + altyaziGecikmeMetni(yeni));
+}
+
+function gecerliOynatmaBilgisiAl() {
+    if (!aktifBolum || !aktifBolum.tam_yol) return null;
+    const rawCurrent = videoElement ? videoElement.currentTime : NaN;
+    const suan = getSuanZaman();
+    if (isNaN(suan) || !isFinite(suan) || suan <= 0) return null;
+    if (!isSeekingTranscode && (isNaN(rawCurrent) || !isFinite(rawCurrent) || rawCurrent <= 0)) {
+        return null;
+    }
+    const rawDur = videoElement ? videoElement.duration : NaN;
+    const toplam = (isFinite(rawDur) && rawDur > 5) ? Math.max(rawDur, getToplamZaman()) : getToplamZaman();
+    return {
+        dosya_yolu: aktifBolum.tam_yol,
+        suan: suan,
+        toplam: (isFinite(toplam) && toplam > 0) ? toplam : 1
+    };
+}
+
+window.aktifIlerlemeyiOku = function() {
+    return gecerliOynatmaBilgisiAl();
+};
+
+function yerelIlerlemeyiAnindaYansit(ep, suan, toplam) {
+    if (!ep || !ep.tam_yol || !isFinite(suan) || suan <= 0) return;
+    const gecerliTop = (isFinite(toplam) && toplam > 0) ? toplam : (ep.toplam || 1);
+    const yuzde = Math.min(100, Math.round((suan / gecerliTop) * 100));
+    ep.kaldigi = suan;
+    ep.toplam = gecerliTop;
+    ep.yuzde = yuzde;
+
+    if (!appVerisi) return;
+    const normTam = ep.tam_yol;
+    if (Array.isArray(appVerisi.diziler)) {
+        for (const yapim of appVerisi.diziler) {
+            if (!yapim || !yapim.sezonlar) continue;
+            for (const sKey of Object.keys(yapim.sezonlar)) {
+                for (const b of yapim.sezonlar[sKey]) {
+                    if (b && b.tam_yol === normTam) {
+                        b.kaldigi = suan;
+                        b.toplam = gecerliTop;
+                        b.yuzde = yuzde;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!Array.isArray(appVerisi.devam_edenler)) {
+        appVerisi.devam_edenler = [];
+    }
+    const bitmeyeYakin = (gecerliTop > 10 && suan >= gecerliTop - 15);
+    const mevcutIdx = appVerisi.devam_edenler.findIndex(x => x && x.tam_yol === normTam);
+    if (bitmeyeYakin) {
+        if (mevcutIdx !== -1) appVerisi.devam_edenler.splice(mevcutIdx, 1);
+    } else if (suan > 0) {
+        const guncelKart = Object.assign({}, ep, {
+            dizi_adi: ep.dizi_adi || (aktifDizi ? aktifDizi.baslik : "") || ep.baslik,
+            afis: ep.afis || (aktifDizi ? (aktifDizi.arkaplan || aktifDizi.afis) : ""),
+            kaldigi: suan,
+            toplam: gecerliTop,
+            yuzde: yuzde,
+        });
+        if (mevcutIdx !== -1) {
+            appVerisi.devam_edenler.splice(mevcutIdx, 1);
+        }
+        appVerisi.devam_edenler.unshift(guncelKart);
+    }
+}
+
+async function ilerlemeyiAnindaKaydet(senkronBekle = false) {
+    const bilgi = gecerliOynatmaBilgisiAl();
+    if (!bilgi) return false;
+    yerelIlerlemeyiAnindaYansit(aktifBolum, bilgi.suan, bilgi.toplam);
+    sonPeriyodikKayitMs = Date.now();
+    try {
+        if (window.pywebview && pywebview.api && pywebview.api.ilerleme_kaydet) {
+            const p = pywebview.api.ilerleme_kaydet(bilgi.dosya_yolu, bilgi.suan, bilgi.toplam);
+            if (senkronBekle) await p;
+        }
+    } catch (e) {}
+    return true;
+}
+
 videoElement.addEventListener('timeupdate', () => {
     if (!isSeekingTranscode) {
         altyaziVeZamanGuncelle();
     }
 });
 
-// Oynatıcıda seeked olayı tetiklendiğinde aktif altyazı izini (textTracks ve custom overlay) anında senkronize et
+videoElement.addEventListener('pause', () => {
+    if (aktifBolum && playerView.style.display === "block") {
+        ilerlemeyiAnindaKaydet(false);
+    }
+});
+
+// Oynatıcıda seeked olayı tetiklendiğinde aktif altyazıyı senkronize et ve ilerlemeyi anında kaydet
 videoElement.addEventListener('seeked', () => {
     isSeekingTranscode = false;
     textTracksSenkronizeEt();
     altyaziVeZamanGuncelle();
+    if (aktifBolum && playerView.style.display === "block") {
+        ilerlemeyiAnindaKaydet(false);
+    }
+});
+
+window.addEventListener('beforeunload', () => {
+    if (aktifBolum && aktifBolum.tam_yol) {
+        ilerlemeyiAnindaKaydet(false);
+    }
 });
 
 playerView.addEventListener('mousemove', () => {
@@ -152,11 +309,7 @@ function togglePlayPause() {
         document.getElementById("playIcon").style.display = "block";
         document.getElementById("pauseIcon").style.display = "none";
         playerView.classList.remove('hide-ui');
-        const suan = getSuanZaman();
-        const toplam = getToplamZaman();
-        if (toplam && suan > 0.5 && aktifBolum && aktifBolum.tam_yol) {
-            pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, suan, toplam);
-        }
+        ilerlemeyiAnindaKaydet(false);
     }
 }
 
@@ -559,27 +712,12 @@ async function kesfetTuruSec(turKodu, btnEl) {
     izgaraDoldur("gridExplore", sonuclar, false);
 }
 
-function netflixVitriniOlustur() {
+function devamEdenlerSeridiniCiz() {
+    if (!appVerisi) return;
     const tumYerel = appVerisi.diziler || [];
-    const tumKesif = appVerisi.kesif || [];
-
-    if (appVerisi.izleme_listesi) {
-        izlemeListesiMap = new Set(appVerisi.izleme_listesi.map(x => itemKeyGetir(x)));
-    }
-
-    if (appVerisi.klasor) {
-        document.getElementById("currentFolderPathText").innerText = appVerisi.klasor;
-    }
-    
-    if (appVerisi.ayarlar && appVerisi.ayarlar.torrent_client_path) {
-        document.getElementById("torrentClientPathText").innerText = appVerisi.ayarlar.torrent_client_path;
-    }
-
-    heroIcerik = tumYerel.length > 0 ? tumYerel[0] : (tumKesif.length > 0 ? tumKesif[0] : null);
-    if (heroIcerik) billboardGuncelle(heroIcerik);
-
     const contSec = document.getElementById("secContinue");
     const contRow = document.getElementById("rowContinue");
+    if (!contSec || !contRow) return;
     contRow.innerHTML = "";
     if (appVerisi.devam_edenler && appVerisi.devam_edenler.length > 0) {
         contSec.style.display = "block";
@@ -603,6 +741,28 @@ function netflixVitriniOlustur() {
     } else {
         contSec.style.display = "none";
     }
+}
+
+function netflixVitriniOlustur() {
+    const tumYerel = appVerisi.diziler || [];
+    const tumKesif = appVerisi.kesif || [];
+
+    if (appVerisi.izleme_listesi) {
+        izlemeListesiMap = new Set(appVerisi.izleme_listesi.map(x => itemKeyGetir(x)));
+    }
+
+    if (appVerisi.klasor) {
+        document.getElementById("currentFolderPathText").innerText = appVerisi.klasor;
+    }
+    
+    if (appVerisi.ayarlar && appVerisi.ayarlar.torrent_client_path) {
+        document.getElementById("torrentClientPathText").innerText = appVerisi.ayarlar.torrent_client_path;
+    }
+
+    heroIcerik = tumYerel.length > 0 ? tumYerel[0] : (tumKesif.length > 0 ? tumKesif[0] : null);
+    if (heroIcerik) billboardGuncelle(heroIcerik);
+
+    devamEdenlerSeridiniCiz();
 
     pywebview.api.kategoriye_gore_getir("anime").then(animeler => {
         seritDoldur("rowAnimHome", animeler, false);
@@ -1708,6 +1868,11 @@ function videoTrackleriniSenkronizeEt(tracks) {
                 trackEl.label = st.label || 'Altyazı';
                 trackEl.srclang = st.srclang || 'en';
                 trackEl.src = st.vtt_url;
+                trackEl.addEventListener('load', () => {
+                    if (trackEl.track) {
+                        textTrackCuelariniKaydir(trackEl.track, aktifAltyaziGecikmesi);
+                    }
+                });
                 videoElement.appendChild(trackEl);
             } else if (trackEl.getAttribute('src') !== st.vtt_url) {
                 trackEl.src = st.vtt_url;
@@ -1716,6 +1881,7 @@ function videoTrackleriniSenkronizeEt(tracks) {
                 const aktifMi = Boolean(altyaziAktif && aktifSubtitleId === st.id);
                 trackEl.default = aktifMi;
                 trackEl.track.mode = aktifMi ? 'hidden' : 'disabled';
+                textTrackCuelariniKaydir(trackEl.track, aktifAltyaziGecikmesi);
                 if (!trackEl._cueListenerAttached) {
                     trackEl._cueListenerAttached = true;
                     trackEl.track.addEventListener('cuechange', () => {
@@ -1772,6 +1938,34 @@ function altyaziMenusunuCiz() {
         };
         sMenu.appendChild(btn);
     });
+
+    const delayBox = document.createElement("div");
+    delayBox.className = "sub-delay-box";
+    delayBox.onclick = (ev) => ev.stopPropagation();
+    delayBox.innerHTML = `
+        <div class="sub-delay-header">
+            <span>Altyazı Gecikmesi</span>
+            <span class="sub-delay-val" id="subDelayValue">${altyaziGecikmeMetni(aktifAltyaziGecikmesi)}</span>
+        </div>
+        <div class="sub-delay-controls">
+            <button type="button" class="sub-delay-btn" data-delta="-5">-5s</button>
+            <button type="button" class="sub-delay-btn" data-delta="-0.5">-0.5s</button>
+            <button type="button" class="sub-delay-btn sub-delay-reset" data-reset="1">0s</button>
+            <button type="button" class="sub-delay-btn" data-delta="0.5">+0.5s</button>
+            <button type="button" class="sub-delay-btn" data-delta="5">+5s</button>
+        </div>
+    `;
+    delayBox.querySelectorAll(".sub-delay-btn").forEach(b => {
+        b.onclick = (ev) => {
+            ev.stopPropagation();
+            if (b.dataset.reset === "1") {
+                altyaziGecikmesiAyarla(0, true);
+            } else {
+                altyaziGecikmesiAyarla(parseFloat(b.dataset.delta || "0"), false);
+            }
+        };
+    });
+    sMenu.appendChild(delayBox);
 }
 
 function yapimAnahtariOlustur(ep) {
@@ -1850,6 +2044,7 @@ async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
     if (!subId || subId === "off") {
         altyaziAktif = false;
         aktifSubtitleId = "off";
+        aktifHamCues = [];
         aktifCues = [];
         subOverlay.innerHTML = "";
         subOverlay.style.display = "none";
@@ -1885,12 +2080,12 @@ async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
         }
 
         if (vttMetin) {
-            aktifCues = parseSubtitleToCues(vttMetin);
+            aktifHamCues = parseSubtitleToCues(vttMetin);
             aktifSubtitleId = subId;
             altyaziAktif = true;
             videoTrackleriniSenkronizeEt(aktifSubtitleTracks);
+            altyaziGecikmesiniUygula(aktifAltyaziGecikmesi);
             altyaziButonEtiketiniGuncelle();
-            altyaziVeZamanGuncelle();
             if (!sessiz) hudGoster(`Altyazı Aktif: ${kaynakAdi}`);
         } else {
             if (!sessiz) hudGoster("Seçilen altyazı izi yüklenemedi.");
@@ -2249,6 +2444,9 @@ async function videoOynat(ep) {
     aktifYapimKey = yapimAnahtariOlustur(ep);
     aktifYapimAyarlari = {};
     kayitliAltyaziUygulandi = false;
+    aktifAltyaziGecikmesi = 0.0;
+    aktifHamCues = [];
+    sonPeriyodikKayitMs = Date.now();
     aktifAudioTracks = [];
     aktifAudioIdx = 0;
     aktifSubtitleTracks = [];
@@ -2282,14 +2480,18 @@ async function videoOynat(ep) {
     subOverlay.style.display = "none";
     bolumCekmecesiniKapat();
 
-    const [dbSaniye, kayitliAyar] = await Promise.all([
+    const [dbSaniye, kayitliAyar, dbGecikme] = await Promise.all([
         pywebview.api.son_saniyeyi_getir(ep.tam_yol),
         (aktifYapimKey && pywebview.api.yapim_ayari_getir)
             ? pywebview.api.yapim_ayari_getir(aktifYapimKey).catch(() => ({}))
-            : Promise.resolve({})
+            : Promise.resolve({}),
+        (pywebview.api.altyazi_gecikmesi_getir)
+            ? pywebview.api.altyazi_gecikmesi_getir(ep.tam_yol).catch(() => 0)
+            : Promise.resolve(0)
     ]);
     if (epToken !== aktifEpisodeToken) return;
 
+    aktifAltyaziGecikmesi = (typeof dbGecikme === "number" && !isNaN(dbGecikme) && isFinite(dbGecikme)) ? dbGecikme : 0.0;
     aktifYapimAyarlari = (kayitliAyar && typeof kayitliAyar === "object") ? kayitliAyar : {};
     if (typeof aktifYapimAyarlari.oynatma_hizi === "number" && aktifYapimAyarlari.oynatma_hizi > 0) {
         const eslesenHizIdx = hizlar.findIndex(h => Math.abs(h - aktifYapimAyarlari.oynatma_hizi) < 0.01);
@@ -2435,8 +2637,8 @@ async function videoOynat(ep) {
             document.getElementById("timeCurrent").innerText = formatTime(suan);
             document.getElementById("timelineFill").style.width = (toplam > 0 ? (suan / toplam * 100) : 0) + "%";
 
-            if (suan > 0.5 && toplam > 1 && aktifBolum && aktifBolum.tam_yol) {
-                pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, suan, toplam);
+            if (Date.now() - sonPeriyodikKayitMs >= 5000) {
+                ilerlemeyiAnindaKaydet(false);
             }
 
             if (altyaziAktif && aktifCues.length > 0) {
@@ -2499,24 +2701,15 @@ async function oynaticiKapat() {
     if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
     if (subPollTimer) { clearInterval(subPollTimer); subPollTimer = null; }
     clearTimeout(seekDebounceTimer);
-    
-    const sonZaman = getSuanZaman();
-    const toplamZaman = getToplamZaman();
-    const dosyaYolu = aktifBolum ? aktifBolum.tam_yol : null;
+
+    // HLS ve <video> kaynağını sıfırlamadan hemen önce geçerli süreyi senkron kaydet
+    await ilerlemeyiAnindaKaydet(true);
+    aktifBolum = null;
 
     videoElement.pause();
     videoElement.onloadedmetadata = null;
     videoElement.onended = null;
     videoElement.onerror = null;
-
-    if (dosyaYolu && toplamZaman && !isNaN(sonZaman) && sonZaman > 0.5) {
-        if (aktifBolum) {
-            aktifBolum.kaldigi = sonZaman;
-            aktifBolum.toplam = toplamZaman;
-            aktifBolum.yuzde = Math.min(100, Math.round((sonZaman / toplamZaman) * 100));
-        }
-        await pywebview.api.ilerleme_kaydet(dosyaYolu, sonZaman, toplamZaman);
-    }
 
     videoTrackleriniTemizle();
     videoElement.removeAttribute("src");
@@ -2534,10 +2727,11 @@ async function oynaticiKapat() {
     subOverlay.style.display = "none";
     playerView.style.display = "none";
     acikMenuleriKapat();
-    aktifBolum = null;
     aktifYapimKey = null;
     aktifYapimAyarlari = {};
     kayitliAltyaziUygulandi = false;
+    aktifAltyaziGecikmesi = 0.0;
+    aktifHamCues = [];
     aktifHlsSessionId = null;
     aktifCues = [];
     aktifAudioTracks = [];
@@ -2549,19 +2743,26 @@ async function oynaticiKapat() {
     transcodeOffset = 0;
     transcodeDuration = 0;
 
+    // Arayüzdeki "İzlemeye Devam Et" şeridini ve bölüm listesini bekleme olmadan hemen güncelle
+    devamEdenlerSeridiniCiz();
+    if (aktifSekme === 'detail' && aktifDizi && aktifDizi.sezonlar && Object.keys(aktifDizi.sezonlar).length > 0) {
+        sezonBolumleriniCiz();
+    }
+
     pywebview.api.tam_ekrandan_cik();
 
-    const res = await pywebview.api.kutuphane_senkronize_et();
-    if (res && res.durum !== "hata" && res.durum !== "klasor_yok") {
-        veriyiIsle(res);
-        if (aktifSekme === 'detail' && aktifDizi) {
-            const guncelDizi = (res.diziler || []).find(d => d.id === aktifDizi.id || d.baslik === aktifDizi.baslik || d.yerel_eslesme_adi === aktifDizi.yerel_eslesme_adi);
-            if (guncelDizi) {
-                aktifDizi = guncelDizi;
-                if (guncelDizi.sezonlar && Object.keys(guncelDizi.sezonlar).length > 0) {
-                    sezonBolumleriniCiz();
+    pywebview.api.kutuphane_senkronize_et().then(res => {
+        if (res && res.durum !== "hata" && res.durum !== "klasor_yok") {
+            veriyiIsle(res);
+            if (aktifSekme === 'detail' && aktifDizi) {
+                const guncelDizi = (res.diziler || []).find(d => d.id === aktifDizi.id || d.baslik === aktifDizi.baslik || d.yerel_eslesme_adi === aktifDizi.yerel_eslesme_adi);
+                if (guncelDizi) {
+                    aktifDizi = guncelDizi;
+                    if (guncelDizi.sezonlar && Object.keys(guncelDizi.sezonlar).length > 0) {
+                        sezonBolumleriniCiz();
+                    }
                 }
             }
         }
-    }
+    }).catch(() => {});
 }

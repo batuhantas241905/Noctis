@@ -22,7 +22,7 @@ import database
 import transcoder
 import catalog
 
-VARSAYILAN_SURUM = "2.1.1"
+VARSAYILAN_SURUM = "2.1.2"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
@@ -667,6 +667,8 @@ rm -rf "{tmp_kok}"
     def ayar_kaydet(self, k, v): return database.ayar_kaydet(k, v)
     def yapim_ayari_getir(self, yapim_key): return database.yapim_ayari_getir(yapim_key)
     def yapim_ayari_kaydet(self, yapim_key, ayarlar): return database.yapim_ayari_kaydet(yapim_key, ayarlar)
+    def altyazi_gecikmesi_getir(self, yol): return database.altyazi_gecikmesi_getir(yol)
+    def altyazi_gecikmesi_kaydet(self, yol, gecikme_sn): return database.altyazi_gecikmesi_kaydet(yol, gecikme_sn)
     def son_saniyeyi_getir(self, yol): return database.son_saniyeyi_getir(yol)
     def ilerleme_kaydet(self, yol, suan, top): return database.ilerleme_kaydet(yol, suan, top)
     def video_analiz_et(self, yol, imdb_id=None, season=None, episode=None):
@@ -735,7 +737,19 @@ if __name__ == '__main__':
         height=860,
         background_color='#141414'
     )
-    window.events.closing += lambda: transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+    def _pencere_kapanirken():
+        try:
+            durum = window.evaluate_js("window.aktifIlerlemeyiOku ? window.aktifIlerlemeyiOku() : null")
+            if isinstance(durum, dict) and durum.get("dosya_yolu"):
+                suan = float(durum.get("suan") or 0)
+                toplam = float(durum.get("toplam") or 1)
+                if suan > 0:
+                    database.ilerleme_kaydet(durum["dosya_yolu"], suan, toplam)
+        except Exception:
+            pass
+        transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+
+    window.events.closing += _pencere_kapanirken
     window.events.closed += lambda: transcoder.aktif_transcode_durdur(onbellek_temizle=True)
     try:
         webview.start()
