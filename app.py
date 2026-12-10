@@ -24,7 +24,7 @@ import database
 import transcoder
 import catalog
 
-VARSAYILAN_SURUM = "2.1.3"
+VARSAYILAN_SURUM = "2.1.4"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 

@@ -465,13 +465,30 @@ body { background-color: #141414; color: #e5e5e5; overflow-x: hidden; min-height
 
 /* OYNATICI */
 #playerView { display: none; position: fixed; inset: 0; width: 100vw; height: 100vh; background: #000; z-index: 999999; overflow: hidden; }
-#videoElement { width: 100vw; height: 100vh; object-fit: contain; }
+#videoElement {
+    width: 100vw; height: 100vh; object-fit: contain;
+    -webkit-transform: translateZ(0); transform: translateZ(0);
+    will-change: transform;
+}
 #webglUpscaleCanvas {
-    display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: none; position: absolute; top: 50%; left: 50%;
+    -webkit-transform: translate3d(-50%, -50%, 0); transform: translate3d(-50%, -50%, 0);
+    will-change: transform;
     pointer-events: none; z-index: 15;
 }
 #playerView.hide-ui { cursor: none; }
 #playerView.hide-ui .player-ui-anim { opacity: 0; pointer-events: none; }
+body.player-active .topbar,
+body.player-active .search-box,
+body.player-active .card-badge,
+body.player-active .btn-card-delete,
+body.player-active .movie-detail-info-panel,
+body.player-active .modal-backdrop,
+#playerView.hide-ui,
+#playerView.hide-ui * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
 .player-ui-anim { transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
 
 .player-top-header {

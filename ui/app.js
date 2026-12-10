@@ -48,6 +48,11 @@ let glCtx = null;
 let glProgram = null;
 let glTexture = null;
 let glAnimFrameId = null;
+let glVideoFrameId = null;
+let glSonVideoW = 0;
+let glSonVideoH = 0;
+let glSonWinW = 0;
+let glSonWinH = 0;
 let glUniforms = {};
 
 const playerView = document.getElementById("playerView");
@@ -308,6 +313,9 @@ videoElement.addEventListener('seeked', () => {
     isSeekingTranscode = false;
     textTracksSenkronizeEt();
     altyaziVeZamanGuncelle();
+    if (aktifUpscaleModu !== "off" && videoElement.paused) {
+        webglTekKareCiz();
+    }
     if (aktifBolum && playerView.style.display === "block") {
         ilerlemeyiAnindaKaydet(false);
     }
@@ -319,7 +327,7 @@ window.addEventListener('beforeunload', () => {
     }
 });
 
-playerView.addEventListener('mousemove', () => {
+function oynaticiKontrolGizlemePlanla() {
     playerView.classList.remove('hide-ui');
     clearTimeout(mouseTimer);
     mouseTimer = setTimeout(() => {
@@ -327,7 +335,9 @@ playerView.addEventListener('mousemove', () => {
             playerView.classList.add('hide-ui');
         }
     }, 2400);
-});
+}
+
+playerView.addEventListener('mousemove', oynaticiKontrolGizlemePlanla);
 
 function getSuanZaman() {
     if (isTranscoding) {
@@ -1671,12 +1681,20 @@ function webglUpscalerHazirla() {
     return true;
 }
 
-function webglBoyutHesapla() {
+function webglBoyutHesapla(zorla = false) {
     if (!upscaleCanvas || !videoElement.videoWidth || !videoElement.videoHeight) return;
     const vw = videoElement.videoWidth;
     const vh = videoElement.videoHeight;
     const cw = window.innerWidth;
     const ch = window.innerHeight;
+    if (!zorla && vw === glSonVideoW && vh === glSonVideoH && cw === glSonWinW && ch === glSonWinH) {
+        return;
+    }
+    glSonVideoW = vw;
+    glSonVideoH = vh;
+    glSonWinW = cw;
+    glSonWinH = ch;
+
     const videoAspect = vw / vh;
     const winAspect = cw / ch;
 
@@ -1691,9 +1709,10 @@ function webglBoyutHesapla() {
     upscaleCanvas.style.width = cssW + "px";
     upscaleCanvas.style.height = cssH + "px";
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.round(cssW * dpr);
-    const targetH = Math.round(cssH * dpr);
+    // Retina DPR çarpımı yapma; iç piksel boyutunu videonun kendi çözünürlüğü (en fazla 1920x1080) ile sınırla
+    const olcek = Math.min(1, 1920 / vw, 1080 / vh);
+    const targetW = Math.max(1, Math.round(vw * olcek));
+    const targetH = Math.max(1, Math.round(vh * olcek));
     if (upscaleCanvas.width !== targetW || upscaleCanvas.height !== targetH) {
         upscaleCanvas.width = targetW;
         upscaleCanvas.height = targetH;
@@ -1702,16 +1721,30 @@ function webglBoyutHesapla() {
 }
 
 window.addEventListener("resize", () => {
-    if (aktifUpscaleModu !== "off") webglBoyutHesapla();
+    if (playerView.style.display === "block") {
+        oynaticiKontrolGizlemePlanla();
+    }
+    if (aktifUpscaleModu !== "off") {
+        webglBoyutHesapla(true);
+        if (videoElement.paused) webglTekKareCiz();
+    }
 });
 
-function webglRenderDongusu() {
-    if (aktifUpscaleModu === "off" || playerView.style.display !== "block") {
-        glAnimFrameId = null;
-        return;
+function webglRenderDurdur() {
+    if (glVideoFrameId !== null && typeof videoElement.cancelVideoFrameCallback === "function") {
+        try { videoElement.cancelVideoFrameCallback(glVideoFrameId); } catch (e) {}
     }
-    if (videoElement.readyState >= 2 && videoElement.videoWidth > 0 && glCtx) {
-        webglBoyutHesapla();
+    glVideoFrameId = null;
+    if (glAnimFrameId !== null) {
+        cancelAnimationFrame(glAnimFrameId);
+        glAnimFrameId = null;
+    }
+}
+
+function webglTekKareCiz() {
+    if (aktifUpscaleModu === "off" || playerView.style.display !== "block" || !glCtx) return;
+    if (videoElement.readyState >= 2 && videoElement.videoWidth > 0) {
+        webglBoyutHesapla(false);
         try {
             glCtx.useProgram(glProgram);
             glCtx.activeTexture(glCtx.TEXTURE0);
@@ -1723,7 +1756,36 @@ function webglRenderDongusu() {
             glCtx.drawArrays(glCtx.TRIANGLE_STRIP, 0, 4);
         } catch (e) {}
     }
+}
+
+function webglRenderDongusu() {
+    if (aktifUpscaleModu === "off" || playerView.style.display !== "block") {
+        glAnimFrameId = null;
+        return;
+    }
+    webglTekKareCiz();
     glAnimFrameId = requestAnimationFrame(webglRenderDongusu);
+}
+
+function webglRenderBaslat() {
+    if (aktifUpscaleModu === "off" || playerView.style.display !== "block") {
+        webglRenderDurdur();
+        return;
+    }
+    if (glVideoFrameId !== null || glAnimFrameId !== null) return;
+
+    if (typeof videoElement.requestVideoFrameCallback === "function") {
+        webglTekKareCiz();
+        const _vfc = () => {
+            glVideoFrameId = null;
+            if (aktifUpscaleModu === "off" || playerView.style.display !== "block") return;
+            webglTekKareCiz();
+            glVideoFrameId = videoElement.requestVideoFrameCallback(_vfc);
+        };
+        glVideoFrameId = videoElement.requestVideoFrameCallback(_vfc);
+    } else {
+        glAnimFrameId = requestAnimationFrame(webglRenderDongusu);
+    }
 }
 
 function upscaleModuSec(mod, sessiz = false, kullaniciSecimi = false) {
@@ -1741,10 +1803,7 @@ function upscaleModuSec(mod, sessiz = false, kullaniciSecimi = false) {
     }
 
     if (mod === "off") {
-        if (glAnimFrameId) {
-            cancelAnimationFrame(glAnimFrameId);
-            glAnimFrameId = null;
-        }
+        webglRenderDurdur();
         if (upscaleCanvas) upscaleCanvas.style.display = "none";
         videoElement.style.opacity = "1";
         if (!sessiz) hudGoster("Görüntü İyileştirme: Kapalı");
@@ -1754,10 +1813,9 @@ function upscaleModuSec(mod, sessiz = false, kullaniciSecimi = false) {
             return;
         }
         upscaleCanvas.style.display = "block";
-        webglBoyutHesapla();
-        if (!glAnimFrameId) {
-            glAnimFrameId = requestAnimationFrame(webglRenderDongusu);
-        }
+        webglBoyutHesapla(true);
+        webglTekKareCiz();
+        webglRenderBaslat();
         if (!sessiz) {
             hudGoster(mod === "anime4k" ? "✦ Anime4K GPU Çizgi Netleştirme Aktif" : "✦ Sinema Keskinleştirme (CAS) Aktif");
         }
@@ -2568,7 +2626,9 @@ async function videoOynat(ep) {
 
     // Kayıtlı WebGL keskinleştirme ayarı varsa onu, yoksa içerik türüne göre varsayılanı aktif et
     const varsayilanUpscale = aktifYapimAyarlari.keskinlestirme || (icerikTuruAnimeMi(null) ? "anime4k" : "cas");
+    document.body.classList.add('player-active');
     playerView.style.display = "block";
+    oynaticiKontrolGizlemePlanla();
     upscaleModuSec(varsayilanUpscale, true, false);
 
     // 1. Altyazı ve video analizini BEKLEMEDEN doğrudan 0s HLS akışını başlat
@@ -2648,8 +2708,8 @@ async function videoOynat(ep) {
         textTracksSenkronizeEt();
         altyaziVeZamanGuncelle();
         if (aktifUpscaleModu !== "off") {
-            webglBoyutHesapla();
-            if (!glAnimFrameId) glAnimFrameId = requestAnimationFrame(webglRenderDongusu);
+            webglBoyutHesapla(true);
+            webglRenderBaslat();
         }
 
         const savedVol = parseFloat(kullaniciAyarlar.player_volume || "0.8");
@@ -2659,6 +2719,7 @@ async function videoOynat(ep) {
         videoElement.play().then(() => {
             document.getElementById("playIcon").style.display = "none";
             document.getElementById("pauseIcon").style.display = "block";
+            oynaticiKontrolGizlemePlanla();
         }).catch((err) => {
             if (window.pywebview && pywebview.api && pywebview.api.oynatici_hata_logla) {
                 pywebview.api.oynatici_hata_logla("AUTOPLAY_ERR", String(err), streamUrl);
@@ -2760,13 +2821,12 @@ async function oynaticiKapat() {
             pywebview.api.oynatici_durdur();
         }
     } catch (e) {}
-    if (glAnimFrameId) {
-        cancelAnimationFrame(glAnimFrameId);
-        glAnimFrameId = null;
-    }
+    webglRenderDurdur();
+    if (upscaleCanvas) upscaleCanvas.style.display = "none";
     subOverlay.innerHTML = "";
     subOverlay.style.display = "none";
     playerView.style.display = "none";
+    document.body.classList.remove('player-active');
     acikMenuleriKapat();
     aktifYapimKey = null;
     aktifYapimAyarlari = {};
