@@ -361,8 +361,6 @@ def _hls_komutu_olustur(ffmpeg_bin, full_path, audio_idx, session_dir, copy_mode
 
     cmd = [
         ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "warning",
-        "-fflags", "+genpts",
-        "-avoid_negative_ts", "make_zero",
         "-i", full_path,
         "-map", "0:v:0",
         "-map", f"0:a:{audio_idx}?",
@@ -372,11 +370,11 @@ def _hls_komutu_olustur(ffmpeg_bin, full_path, audio_idx, session_dir, copy_mode
     ]
 
     if copy_mode == "hevc":
-        # HEVC/H.265: İşlemcide yeniden kodlamadan doğrudan fMP4 stream-copy (-c:v copy -tag:v hvc1)
-        cmd += ["-c:v", "copy", "-tag:v", "hvc1"]
+        # HEVC/H.265: İşlemcide yeniden kodlamadan doğrudan fMP4 stream-copy (-bsf:v hevc_mp4toannexb -tag:v hvc1)
+        cmd += ["-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1"]
     elif copy_mode == "h264":
-        # H.264/AVC: Yeniden kodlamadan doğrudan kopyala
-        cmd += ["-c:v", "copy"]
+        # H.264/AVC: Yeniden kodlamadan doğrudan kopyala (-bsf:v h264_mp4toannexb)
+        cmd += ["-c:v", "copy", "-bsf:v", "h264_mp4toannexb"]
     elif use_vt:
         cmd += [
             "-vf", "format=yuv420p",
@@ -420,6 +418,9 @@ def _hls_komutu_olustur(ffmpeg_bin, full_path, audio_idx, session_dir, copy_mode
         ]
 
     cmd += [
+        "-avoid_negative_ts", "make_zero",
+        "-muxdelay", "0",
+        "-muxpreload", "0",
         "-hls_time", "4",
         "-hls_list_size", "0",
         "-hls_playlist_type", "event",
@@ -544,7 +545,7 @@ def hls_oturumu_baslat(rel_file, start_t=0.0, audio_idx=0, initial_open=False):
                 time.sleep(0.02)
 
             if hazir and start_t > 0.5:
-                bitis_bekle = time.monotonic() + 2.5
+                bitis_bekle = time.monotonic() + 5.0
                 while time.monotonic() < bitis_bekle:
                     kapsam, bitti = _m3u8_toplam_sure_hesapla(m3u8_path)
                     if kapsam >= start_t or bitti or proc.poll() is not None:
@@ -587,7 +588,7 @@ def hls_oturumu_baslat(rel_file, start_t=0.0, audio_idx=0, initial_open=False):
                     time.sleep(0.03)
 
                 if hazir and start_t > 0.5:
-                    bitis_bekle = time.monotonic() + 2.5
+                    bitis_bekle = time.monotonic() + 5.0
                     while time.monotonic() < bitis_bekle:
                         kapsam, bitti = _m3u8_toplam_sure_hesapla(m3u8_path)
                         if kapsam >= start_t or bitti or proc.poll() is not None:

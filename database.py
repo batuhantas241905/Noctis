@@ -4,6 +4,7 @@ import math
 import shutil
 import sqlite3
 import json
+import unicodedata
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -27,6 +28,35 @@ def _db_baglan():
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
+
+def _yol_normalize(dosya_yolu):
+    if not dosya_yolu:
+        return ""
+    return os.path.normpath(str(dosya_yolu).strip())
+
+def _yol_adaylari(dosya_yolu):
+    """macOS NFC/NFD Unicode normalizasyonu ve normpath/realpath için benzersiz yol adayları üretir."""
+    temel = _yol_normalize(dosya_yolu)
+    if not temel:
+        return []
+    adaylar = []
+    for aday in (
+        temel,
+        unicodedata.normalize("NFC", temel),
+        unicodedata.normalize("NFD", temel),
+    ):
+        if aday and aday not in adaylar:
+            adaylar.append(aday)
+    try:
+        gercek = os.path.normpath(os.path.realpath(temel))
+        if gercek and gercek not in adaylar:
+            adaylar.append(gercek)
+    except Exception:
+        pass
+    return adaylar
+
+def _icerik_key_normalize(icerik_key):
+    return str(icerik_key or "").strip().lower()
 
 def _eski_veritabanini_tasi():
     """İlk açılışta eski Temuflix/MedyaMerkezi veya proje dizinindeki dolu veritabanını noctis.db konumuna kopyalar."""
@@ -69,7 +99,8 @@ def _eski_veritabanini_tasi():
             continue
 
 def veritabani_hazirla():
-    with _db_baglan() as conn:
+    conn = _db_baglan()
+    try:
         c = conn.cursor()
         c.execute("PRAGMA table_info(izleme)")
         mevcut = [row[1] for row in c.fetchall()]
@@ -81,7 +112,8 @@ def veritabani_hazirla():
                     kaldigi_saniye REAL DEFAULT 0,
                     toplam_saniye REAL DEFAULT 1,
                     altyazi_gecikmesi REAL DEFAULT 0,
-                    guncelleme_tarihi TEXT DEFAULT ''
+                    guncelleme_tarihi TEXT DEFAULT '',
+                    icerik_key TEXT DEFAULT ''
                 )
             """)
         else:
@@ -91,6 +123,8 @@ def veritabani_hazirla():
                 c.execute("ALTER TABLE izleme ADD COLUMN altyazi_gecikmesi REAL DEFAULT 0")
             if "guncelleme_tarihi" not in mevcut:
                 c.execute("ALTER TABLE izleme ADD COLUMN guncelleme_tarihi TEXT DEFAULT ''")
+            if "icerik_key" not in mevcut:
+                c.execute("ALTER TABLE izleme ADD COLUMN icerik_key TEXT DEFAULT ''")
 
         c.execute("CREATE TABLE IF NOT EXISTS ayarlar (anahtar TEXT PRIMARY KEY, deger TEXT)")
         
@@ -140,16 +174,25 @@ def veritabani_hazirla():
         for k, v in varsayilanlar.items():
             c.execute("INSERT OR IGNORE INTO ayarlar (anahtar, deger) VALUES (?, ?)", (k, v))
         conn.commit()
+    finally:
+        conn.close()
 
 def ayar_kaydet(anahtar, deger):
+    conn = None
     try:
-        with sqlite3.connect(DB_YOLU) as conn:
-            c = conn.cursor()
-            c.execute("INSERT INTO ayarlar (anahtar, deger) VALUES (?, ?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (anahtar, str(deger)))
-            conn.commit()
+        conn = _db_baglan()
+        c = conn.cursor()
+        c.execute("INSERT INTO ayarlar (anahtar, deger) VALUES (?, ?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger", (anahtar, str(deger)))
+        conn.commit()
         return True
     except Exception:
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def ayarlari_getir():
     try:
@@ -276,7 +319,7 @@ def izleme_listesini_getir():
     except Exception:
         return []
 
-def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye):
+def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye, icerik_key=""):
     if not dosya_yolu:
         return False
     try:
@@ -290,33 +333,190 @@ def ilerleme_kaydet(dosya_yolu, kaldigi_saniye, toplam_saniye):
     if math.isnan(top) or math.isinf(top) or top <= 0.0:
         top = 1.0
 
+    conn = None
     try:
-        tam_yol = os.path.normpath(dosya_yolu)
-        with _db_baglan() as conn:
-            c = conn.cursor()
-            c.execute("""
-                INSERT INTO izleme (dosya_yolu, kaldigi_saniye, toplam_saniye, guncelleme_tarihi)
-                VALUES (?, ?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
-                ON CONFLICT(dosya_yolu) DO UPDATE SET
-                    kaldigi_saniye=excluded.kaldigi_saniye,
-                    toplam_saniye=CASE WHEN excluded.toplam_saniye > 5 THEN excluded.toplam_saniye ELSE izleme.toplam_saniye END,
-                    guncelleme_tarihi=strftime('%Y-%m-%d %H:%M:%f', 'now')
-            """, (tam_yol, sn, top))
-            conn.commit()
+        tam_yol = _yol_normalize(dosya_yolu)
+        ikey = _icerik_key_normalize(icerik_key)
+        conn = _db_baglan()
+        c = conn.cursor()
+        c.execute("""
+            INSERT INTO izleme (dosya_yolu, kaldigi_saniye, toplam_saniye, guncelleme_tarihi, icerik_key)
+            VALUES (?, ?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'), ?)
+            ON CONFLICT(dosya_yolu) DO UPDATE SET
+                kaldigi_saniye=excluded.kaldigi_saniye,
+                toplam_saniye=CASE WHEN excluded.toplam_saniye > 5 THEN excluded.toplam_saniye ELSE izleme.toplam_saniye END,
+                guncelleme_tarihi=strftime('%Y-%m-%d %H:%M:%f', 'now'),
+                icerik_key=CASE WHEN excluded.icerik_key != '' THEN excluded.icerik_key ELSE izleme.icerik_key END
+        """, (tam_yol, sn, top, ikey))
+        conn.commit()
         return True
     except Exception:
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
-def son_saniyeyi_getir(dosya_yolu):
+def son_saniyeyi_getir(dosya_yolu, icerik_key=""):
+    conn = None
     try:
-        tam_yol = os.path.normpath(dosya_yolu)
-        with _db_baglan() as conn:
-            c = conn.cursor()
-            c.execute("SELECT kaldigi_saniye FROM izleme WHERE dosya_yolu=?", (tam_yol,))
+        adaylar = _yol_adaylari(dosya_yolu)
+        conn = _db_baglan()
+        c = conn.cursor()
+        if adaylar:
+            placeholders = ",".join("?" for _ in adaylar)
+            c.execute(
+                f"SELECT kaldigi_saniye FROM izleme WHERE dosya_yolu IN ({placeholders}) AND kaldigi_saniye > 0 ORDER BY guncelleme_tarihi DESC LIMIT 1",
+                tuple(adaylar),
+            )
             row = c.fetchone()
-            return float(row[0]) if row else 0.0
+            if row and float(row[0] or 0) > 0:
+                return float(row[0])
+        ikey = _icerik_key_normalize(icerik_key)
+        if ikey:
+            c.execute(
+                "SELECT kaldigi_saniye FROM izleme WHERE icerik_key=? AND kaldigi_saniye > 0 ORDER BY guncelleme_tarihi DESC LIMIT 1",
+                (ikey,),
+            )
+            row = c.fetchone()
+            if row and float(row[0] or 0) > 0:
+                return float(row[0])
+        return 0.0
     except Exception:
         return 0.0
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+def izleme_gecmisi_getir():
+    """Veritabanındaki tüm geçerli oynatma ilerleme kayıtlarını döndürür."""
+    conn = None
+    try:
+        conn = _db_baglan()
+        c = conn.cursor()
+        c.execute(
+            "SELECT dosya_yolu, kaldigi_saniye, toplam_saniye, guncelleme_tarihi, COALESCE(icerik_key, '') "
+            "FROM izleme WHERE kaldigi_saniye > 0 ORDER BY guncelleme_tarihi DESC"
+        )
+        rows = c.fetchall()
+        sonuc = []
+        for r in rows:
+            sonuc.append({
+                "dosya_yolu": _yol_normalize(r[0]),
+                "kaldigi_saniye": float(r[1] or 0.0),
+                "toplam_saniye": float(r[2] or 1.0),
+                "guncelleme_tarihi": str(r[3] or ""),
+                "icerik_key": _icerik_key_normalize(r[4]),
+            })
+        return sonuc
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+def izleme_ilerlemelerini_birlestir(katalog_sonuc):
+    """
+    Klasör taraması sonucundaki bölüm/film ilerlemelerini veritabanı kayıtlarıyla (dosya_yolu
+    ve varsa imdb_id+sezon/bölüm) eksiksiz birleştirir; mevcut ilerlemeyi asla sıfırlamaz.
+    """
+    if not isinstance(katalog_sonuc, dict) or not katalog_sonuc.get("diziler"):
+        return katalog_sonuc
+    gecmis = izleme_gecmisi_getir()
+    if not gecmis:
+        return katalog_sonuc
+
+    yol_harita = {}
+    ikey_harita = {}
+    for kayit in gecmis:
+        for aday in _yol_adaylari(kayit.get("dosya_yolu")):
+            if aday not in yol_harita:
+                yol_harita[aday] = kayit
+        ikey = kayit.get("icerik_key")
+        if ikey and ikey not in ikey_harita:
+            ikey_harita[ikey] = kayit
+
+    devam_adaylari = {}
+    for yapim in katalog_sonuc.get("diziler", []):
+        if not isinstance(yapim, dict):
+            continue
+        yapim_id = str(yapim.get("id") or "").strip().lower()
+        yapim_tip = str(yapim.get("type") or "").strip().lower()
+        sezonlar = yapim.get("sezonlar") or {}
+        if not isinstance(sezonlar, dict):
+            continue
+        for bolumler in sezonlar.values():
+            if not isinstance(bolumler, list):
+                continue
+            for ep in bolumler:
+                if not isinstance(ep, dict) or not ep.get("tam_yol"):
+                    continue
+                eslesen = None
+                for aday in _yol_adaylari(ep.get("tam_yol")):
+                    if aday in yol_harita:
+                        eslesen = yol_harita[aday]
+                        break
+                if eslesen is None and yapim_id.startswith("tt"):
+                    if yapim_tip != "movie" and ep.get("sezon") is not None and ep.get("bolum") is not None:
+                        try:
+                            ep_ikey = f"{yapim_id}:s{int(ep['sezon']):02d}e{int(ep['bolum']):02d}"
+                            eslesen = ikey_harita.get(ep_ikey)
+                        except Exception:
+                            pass
+                    elif yapim_tip == "movie":
+                        eslesen = ikey_harita.get(f"{yapim_id}:movie")
+
+                if eslesen and float(eslesen.get("kaldigi_saniye") or 0) > 0:
+                    db_kaldigi = float(eslesen["kaldigi_saniye"])
+                    db_toplam = float(eslesen.get("toplam_saniye") or 1.0)
+                    mevcut_kaldigi = float(ep.get("kaldigi") or 0.0)
+                    mevcut_toplam = float(ep.get("toplam") or 1.0)
+                    if mevcut_kaldigi <= 0 or db_kaldigi > mevcut_kaldigi:
+                        ep["kaldigi"] = db_kaldigi
+                    if db_toplam > 5 and (mevcut_toplam <= 5 or db_toplam > mevcut_toplam):
+                        ep["toplam"] = db_toplam
+                    top_val = float(ep.get("toplam") or 1.0)
+                    kal_val = float(ep.get("kaldigi") or 0.0)
+                    ep["yuzde"] = min(100, int((kal_val / top_val) * 100)) if top_val > 5 else 0
+
+                    if kal_val >= 1.0 and (top_val <= 10 or kal_val < top_val - 30):
+                        d_adi = ep.get("dizi_adi") or yapim.get("baslik") or ""
+                        tarih = str(eslesen.get("guncelleme_tarihi") or "")
+                        if d_adi not in devam_adaylari or tarih > devam_adaylari[d_adi][0]:
+                            kart = dict(ep)
+                            kart["dizi_adi"] = d_adi
+                            if yapim.get("arkaplan") or yapim.get("afis"):
+                                kart["afis"] = yapim.get("arkaplan") or yapim.get("afis")
+                            devam_adaylari[d_adi] = (tarih, kart)
+
+    if devam_adaylari and not katalog_sonuc.get("devam_edenler"):
+        sirali = sorted(devam_adaylari.values(), key=lambda x: x[0], reverse=True)
+        katalog_sonuc["devam_edenler"] = [x[1] for x in sirali[:10]]
+    return katalog_sonuc
+
+def veritabanini_kapat():
+    """Uygulama kapanırken WAL önbelleğini ana noctis.db dosyasına boşaltır ve bağlantıyı kapatır."""
+    conn = None
+    try:
+        conn = _db_baglan()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 def altyazi_gecikmesi_getir(dosya_yolu):
     """Belirli bir video dosyası için kayıtlı altyazı gecikme değerini (saniye) döndürür."""

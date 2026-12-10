@@ -24,7 +24,7 @@ import database
 import transcoder
 import catalog
 
-VARSAYILAN_SURUM = "2.1.4"
+VARSAYILAN_SURUM = "2.1.5"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
@@ -287,6 +287,7 @@ class Api:
                 transcoder.aktif_klasor_guncelle(son_klasor)
                 self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
                 res = catalog.yerel_klasor_tara(son_klasor)
+                res = database.izleme_ilerlemelerini_birlestir(res)
                 res["ayarlar"] = ayarlar_dict
                 res["mevcut_surum"] = MEVCUT_SURUM
                 res["izleme_listesi"] = database.izleme_listesini_getir()
@@ -316,6 +317,7 @@ class Api:
                 transcoder.aktif_klasor_guncelle(son_klasor)
                 self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
                 res = catalog.yerel_klasor_tara(son_klasor)
+                res = database.izleme_ilerlemelerini_birlestir(res)
                 res["ayarlar"] = ayarlar_dict
                 res["mevcut_surum"] = MEVCUT_SURUM
                 res["izleme_listesi"] = izleme_listesi
@@ -341,6 +343,7 @@ class Api:
             transcoder.aktif_klasor_guncelle(klasor_yolu)
             database.ayar_kaydet('son_klasor', klasor_yolu)
             res = catalog.yerel_klasor_tara(klasor_yolu)
+            res = database.izleme_ilerlemelerini_birlestir(res)
             res["izleme_listesi"] = database.izleme_listesini_getir()
             return res
         except Exception as e:
@@ -680,8 +683,8 @@ rm -rf "{tmp_kok}"
     def yapim_ayari_kaydet(self, yapim_key, ayarlar): return database.yapim_ayari_kaydet(yapim_key, ayarlar)
     def altyazi_gecikmesi_getir(self, yol): return database.altyazi_gecikmesi_getir(yol)
     def altyazi_gecikmesi_kaydet(self, yol, gecikme_sn): return database.altyazi_gecikmesi_kaydet(yol, gecikme_sn)
-    def son_saniyeyi_getir(self, yol): return database.son_saniyeyi_getir(yol)
-    def ilerleme_kaydet(self, yol, suan, top):
+    def son_saniyeyi_getir(self, yol, icerik_key=""): return database.son_saniyeyi_getir(yol, icerik_key)
+    def ilerleme_kaydet(self, yol, suan, top, icerik_key=""):
         try:
             suan_f = float(suan or 0)
             top_f = float(top or 1)
@@ -693,8 +696,9 @@ rm -rf "{tmp_kok}"
                     "dosya_yolu": str(yol),
                     "suan": suan_f,
                     "toplam": top_f if top_f > 0 else 1.0,
+                    "icerik_key": str(icerik_key or ""),
                 }
-        return database.ilerleme_kaydet(yol, suan, top)
+        return database.ilerleme_kaydet(yol, suan, top, icerik_key)
 
     def son_izlemeyi_kaydet(self):
         with self._izleme_lock:
@@ -705,7 +709,9 @@ rm -rf "{tmp_kok}"
             suan_f = float(kayit.get("suan") or 0)
             top_f = float(kayit.get("toplam") or 1)
             if suan_f > 0:
-                return database.ilerleme_kaydet(kayit["dosya_yolu"], suan_f, top_f)
+                return database.ilerleme_kaydet(
+                    kayit["dosya_yolu"], suan_f, top_f, kayit.get("icerik_key", "")
+                )
         except Exception:
             pass
         return False
@@ -802,6 +808,10 @@ if __name__ == '__main__':
 
         try:
             api.son_izlemeyi_kaydet()
+        except Exception:
+            pass
+        try:
+            database.veritabanini_kapat()
         except Exception:
             pass
         try:

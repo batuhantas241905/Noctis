@@ -40,6 +40,11 @@ let transcodeDuration = 0;
 let isSeekingTranscode = false;
 let hedefSarmaZamani = 0;
 let aktifHlsSessionId = null;
+let aktifHlsInstance = null;
+let bekleyenBaslangicSeek = 0;
+let seekStallTimer = null;
+let seekStallVfcId = null;
+let seekNudgeSayaci = 0;
 let bulunanGuncelleme = null;
 
 // WebGL Gerçek Zamanlı Görüntü İyileştirme (Anime4K & Sinema CAS) Durumu
@@ -214,8 +219,108 @@ async function altyaziSenkronSifirla() {
     }
 }
 
+function icerikAnahtariOlustur(ep) {
+    if (!ep) return "";
+    const rawId = (ep.stremio_id && String(ep.stremio_id).startsWith("tt"))
+        ? String(ep.stremio_id).split(":")[0].trim().toLowerCase()
+        : (aktifDizi && aktifDizi.id && String(aktifDizi.id).startsWith("tt") ? String(aktifDizi.id).trim().toLowerCase() : "");
+    if (!rawId) return "";
+    const isSeries = (ep.sezon !== undefined && ep.sezon !== null && ep.bolum !== undefined && ep.bolum !== null && ep.type !== "movie");
+    if (isSeries) {
+        const s = String(parseInt(ep.sezon, 10) || 0).padStart(2, "0");
+        const b = String(parseInt(ep.bolum, 10) || 0).padStart(2, "0");
+        return `${rawId}:s${s}e${b}`;
+    }
+    return `${rawId}:movie`;
+}
+
+function hlsOynaticiTemizle() {
+    if (aktifHlsInstance) {
+        try { aktifHlsInstance.destroy(); } catch (e) {}
+        aktifHlsInstance = null;
+    }
+}
+
+function hlsKaynaginiBagla(url) {
+    hlsOynaticiTemizle();
+    if (!url) return;
+    // macOS WKWebView / Safari üzerinde yerleşik Apple HLS motorunu hls.js'e tercih et
+    const nativeDestek = videoElement && typeof videoElement.canPlayType === "function"
+        ? videoElement.canPlayType("application/vnd.apple.mpegurl")
+        : "";
+    if (nativeDestek) {
+        videoElement.src = url;
+        videoElement.load();
+        return;
+    }
+    if (window.Hls && typeof window.Hls.isSupported === "function" && window.Hls.isSupported()) {
+        aktifHlsInstance = new window.Hls({ enableWorker: true, lowLatencyMode: false });
+        aktifHlsInstance.loadSource(url);
+        aktifHlsInstance.attachMedia(videoElement);
+        return;
+    }
+    videoElement.src = url;
+    videoElement.load();
+}
+
+function seekKareKorumasiIptal() {
+    if (seekStallTimer) {
+        clearTimeout(seekStallTimer);
+        seekStallTimer = null;
+    }
+    if (seekStallVfcId !== null && typeof videoElement.cancelVideoFrameCallback === "function") {
+        try { videoElement.cancelVideoFrameCallback(seekStallVfcId); } catch (e) {}
+    }
+    seekStallVfcId = null;
+}
+
+function seekKareKorumasiBaslat() {
+    seekKareKorumasiIptal();
+    if (!videoElement || videoElement.paused || !aktifBolum || playerView.style.display !== "block") return;
+
+    const basT = Number(videoElement.currentTime || 0);
+    const basFrames = (typeof videoElement.getVideoPlaybackQuality === "function" && videoElement.getVideoPlaybackQuality())
+        ? Number(videoElement.getVideoPlaybackQuality().totalVideoFrames || 0)
+        : null;
+    let kareGeldi = false;
+
+    if (typeof videoElement.requestVideoFrameCallback === "function") {
+        try {
+            seekStallVfcId = videoElement.requestVideoFrameCallback(() => {
+                seekStallVfcId = null;
+                kareGeldi = true;
+            });
+        } catch (e) {}
+    }
+
+    seekStallTimer = setTimeout(() => {
+        seekStallTimer = null;
+        if (!videoElement || videoElement.paused || videoElement.readyState < 2 || !aktifBolum || playerView.style.display !== "block") {
+            return;
+        }
+        const simdiFrames = (basFrames !== null && typeof videoElement.getVideoPlaybackQuality === "function" && videoElement.getVideoPlaybackQuality())
+            ? Number(videoElement.getVideoPlaybackQuality().totalVideoFrames || 0)
+            : null;
+        const zamanIlerledi = Number(videoElement.currentTime || 0) > basT + 0.12;
+        const kareTakildi = (basFrames !== null && simdiFrames !== null)
+            ? (!kareGeldi && simdiFrames <= basFrames)
+            : (!kareGeldi && typeof videoElement.requestVideoFrameCallback === "function");
+
+        if (zamanIlerledi && kareTakildi && seekNudgeSayaci < 2) {
+            seekNudgeSayaci += 1;
+            const maksT = (videoElement.duration && isFinite(videoElement.duration))
+                ? Math.max(0, videoElement.duration - 0.1)
+                : (Number(videoElement.currentTime || 0) + 0.05);
+            try {
+                videoElement.currentTime = Math.min(maksT, Number(videoElement.currentTime || 0) + 0.05);
+            } catch (e) {}
+        }
+    }, 350);
+}
+
 function gecerliOynatmaBilgisiAl() {
     if (!aktifBolum || !aktifBolum.tam_yol) return null;
+    if (bekleyenBaslangicSeek > 1.0) return null;
     const rawCurrent = videoElement ? videoElement.currentTime : NaN;
     const suan = getSuanZaman();
     if (isNaN(suan) || !isFinite(suan) || suan <= 0) return null;
@@ -227,7 +332,8 @@ function gecerliOynatmaBilgisiAl() {
     return {
         dosya_yolu: aktifBolum.tam_yol,
         suan: suan,
-        toplam: (isFinite(toplam) && toplam > 0) ? toplam : 1
+        toplam: (isFinite(toplam) && toplam > 0) ? toplam : 1,
+        icerik_key: icerikAnahtariOlustur(aktifBolum)
     };
 }
 
@@ -289,7 +395,7 @@ async function ilerlemeyiAnindaKaydet(senkronBekle = false) {
     sonPeriyodikKayitMs = Date.now();
     try {
         if (window.pywebview && pywebview.api && pywebview.api.ilerleme_kaydet) {
-            const p = pywebview.api.ilerleme_kaydet(bilgi.dosya_yolu, bilgi.suan, bilgi.toplam);
+            const p = pywebview.api.ilerleme_kaydet(bilgi.dosya_yolu, bilgi.suan, bilgi.toplam, bilgi.icerik_key || "");
             if (senkronBekle) await p;
         }
     } catch (e) {}
@@ -302,9 +408,35 @@ videoElement.addEventListener('timeupdate', () => {
     }
 });
 
+function bekleyenBaslangicSeekUygula() {
+    if (!(bekleyenBaslangicSeek > 0.2) || !aktifBolum) return false;
+    if (videoElement.readyState < 1) return false;
+    let seekReady = false;
+    if (videoElement.seekable && videoElement.seekable.length > 0) {
+        const seekEnd = videoElement.seekable.end(videoElement.seekable.length - 1);
+        if (seekEnd + 0.5 >= bekleyenBaslangicSeek) seekReady = true;
+    } else if (videoElement.duration && isFinite(videoElement.duration) && videoElement.duration + 0.5 >= bekleyenBaslangicSeek) {
+        seekReady = true;
+    }
+    if (seekReady) {
+        const hedefT = bekleyenBaslangicSeek;
+        bekleyenBaslangicSeek = 0;
+        try {
+            videoElement.currentTime = hedefT;
+            return true;
+        } catch (e) {}
+    }
+    return false;
+}
+
+videoElement.addEventListener('progress', bekleyenBaslangicSeekUygula);
+videoElement.addEventListener('durationchange', bekleyenBaslangicSeekUygula);
+videoElement.addEventListener('canplay', bekleyenBaslangicSeekUygula);
+
 videoElement.addEventListener('pause', () => {
+    seekKareKorumasiIptal();
     if (aktifBolum && playerView.style.display === "block") {
-        ilerlemeyiAnindaKaydet(false);
+        ilerlemeyiAnindaKaydet(true);
     }
 });
 
@@ -316,8 +448,9 @@ videoElement.addEventListener('seeked', () => {
     if (aktifUpscaleModu !== "off" && videoElement.paused) {
         webglTekKareCiz();
     }
+    seekKareKorumasiBaslat();
     if (aktifBolum && playerView.style.display === "block") {
-        ilerlemeyiAnindaKaydet(false);
+        ilerlemeyiAnindaKaydet(true);
     }
 });
 
@@ -375,6 +508,8 @@ videoElement.addEventListener('click', togglePlayPause);
 function zamanaGit(hedefZaman, forceRestart = false) {
     const toplam = getToplamZaman();
     hedefZaman = Math.max(0, Math.min(toplam > 1 ? toplam - 0.5 : toplam, hedefZaman));
+    bekleyenBaslangicSeek = 0;
+    seekNudgeSayaci = 0;
 
     if (isTranscoding) {
         hedefSarmaZamani = hedefZaman;
@@ -394,7 +529,9 @@ function zamanaGit(hedefZaman, forceRestart = false) {
                 videoElement.currentTime = localTarget;
                 textTracksSenkronizeEt();
                 altyaziVeZamanGuncelle();
-                if (aktifBolum && aktifBolum.tam_yol) pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, hedefZaman, toplam);
+                if (aktifBolum && aktifBolum.tam_yol) {
+                    pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, hedefZaman, toplam, icerikAnahtariOlustur(aktifBolum));
+                }
                 return;
             }
         }
@@ -457,8 +594,7 @@ function zamanaGit(hedefZaman, forceRestart = false) {
                             }
                         });
                     };
-                    videoElement.src = hlsRes.url;
-                    videoElement.load();
+                    hlsKaynaginiBagla(hlsRes.url);
                 } else {
                     isSeekingTranscode = false;
                 }
@@ -475,7 +611,9 @@ function zamanaGit(hedefZaman, forceRestart = false) {
         altyaziVeZamanGuncelle();
     }
 
-    if (aktifBolum && aktifBolum.tam_yol) pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, hedefZaman, toplam);
+    if (aktifBolum && aktifBolum.tam_yol) {
+        pywebview.api.ilerleme_kaydet(aktifBolum.tam_yol, hedefZaman, toplam, icerikAnahtariOlustur(aktifBolum));
+    }
 }
 
 const timeline = document.getElementById("timelineContainer");
@@ -2540,6 +2678,8 @@ async function videoOynat(ep) {
     videoElement.onloadedmetadata = null;
     videoElement.onended = null;
     videoElement.onerror = null;
+    seekKareKorumasiIptal();
+    hlsOynaticiTemizle();
     videoTrackleriniTemizle();
     videoElement.removeAttribute('src');
     videoElement.load();
@@ -2549,6 +2689,8 @@ async function videoOynat(ep) {
     aktifYapimAyarlari = {};
     kayitliAltyaziUygulandi = false;
     altyaziSenkronCalisiyor = false;
+    bekleyenBaslangicSeek = 0;
+    seekNudgeSayaci = 0;
     sonPeriyodikKayitMs = Date.now();
     aktifAudioTracks = [];
     aktifAudioIdx = 0;
@@ -2583,8 +2725,9 @@ async function videoOynat(ep) {
     subOverlay.style.display = "none";
     bolumCekmecesiniKapat();
 
+    const epIcerikKey = icerikAnahtariOlustur(ep);
     const [dbSaniye, kayitliAyar] = await Promise.all([
-        pywebview.api.son_saniyeyi_getir(ep.tam_yol),
+        pywebview.api.son_saniyeyi_getir(ep.tam_yol, epIcerikKey),
         (aktifYapimKey && pywebview.api.yapim_ayari_getir)
             ? pywebview.api.yapim_ayari_getir(aktifYapimKey).catch(() => ({}))
             : Promise.resolve({})
@@ -2686,17 +2829,15 @@ async function videoOynat(ep) {
 
     transcodeOffset = 0;
     const localSeek = typeof hlsRes.local_seek === "number" ? hlsRes.local_seek : hedefSaniye;
+    bekleyenBaslangicSeek = localSeek > 0.2 ? localSeek : 0;
     aktifHlsSessionId = hlsRes.session_id;
 
     const streamUrl = hlsRes.url;
-    videoElement.src = streamUrl;
-    videoElement.load();
+    hlsKaynaginiBagla(streamUrl);
 
     videoElement.onloadedmetadata = () => {
         if (epToken !== aktifEpisodeToken || oynatmaToken !== aktifOynatmaToken) return;
-        if (localSeek > 0.2) {
-            try { videoElement.currentTime = localSeek; } catch (e) {}
-        }
+        bekleyenBaslangicSeekUygula();
         const hedefHiz = (typeof aktifYapimAyarlari.oynatma_hizi === "number" && aktifYapimAyarlari.oynatma_hizi > 0)
             ? aktifYapimAyarlari.oynatma_hizi
             : (hizlar[hizIndex] || 1.0);
@@ -2739,8 +2880,8 @@ async function videoOynat(ep) {
             document.getElementById("timeCurrent").innerText = formatTime(suan);
             document.getElementById("timelineFill").style.width = (toplam > 0 ? (suan / toplam * 100) : 0) + "%";
 
-            if (Date.now() - sonPeriyodikKayitMs >= 5000) {
-                ilerlemeyiAnindaKaydet(false);
+            if (Date.now() - sonPeriyodikKayitMs >= 2000) {
+                ilerlemeyiAnindaKaydet(true);
             }
 
             if (altyaziAktif && aktifCues.length > 0) {
@@ -2807,12 +2948,15 @@ async function oynaticiKapat() {
     // HLS ve <video> kaynağını sıfırlamadan hemen önce geçerli süreyi senkron kaydet
     await ilerlemeyiAnindaKaydet(true);
     aktifBolum = null;
+    bekleyenBaslangicSeek = 0;
+    seekKareKorumasiIptal();
 
     videoElement.pause();
     videoElement.onloadedmetadata = null;
     videoElement.onended = null;
     videoElement.onerror = null;
 
+    hlsOynaticiTemizle();
     videoTrackleriniTemizle();
     videoElement.removeAttribute("src");
     videoElement.load();
