@@ -27,8 +27,7 @@ let kullaniciAltyaziSecti = false;
 let aktifYapimKey = null;
 let aktifYapimAyarlari = {};
 let kayitliAltyaziUygulandi = false;
-let aktifAltyaziGecikmesi = 0.0;
-let aktifHamCues = [];
+let altyaziSenkronCalisiyor = false;
 let sonPeriyodikKayitMs = 0;
 let whisperUretimSuruyor = false;
 let countdownRemaining = 10;
@@ -105,61 +104,109 @@ function altyaziVeZamanGuncelle() {
     }
 }
 
-function altyaziGecikmeMetni(sn) {
-    const val = Math.round((Number(sn) || 0) * 10) / 10;
+function altyaziFarkiBicimle(ofsetSn) {
+    const val = Math.round((Number(ofsetSn) || 0) * 10) / 10;
     if (Math.abs(val) < 0.05) return "0.0s";
     return (val > 0 ? "+" : "") + val.toFixed(1) + "s";
 }
 
-function textTrackCuelariniKaydir(track, gecikme) {
+async function altyaziyiSeseSenkronla() {
+    if (!aktifBolum || !aktifBolum.tam_yol || !altyaziAktif || !aktifSubtitleId || aktifSubtitleId === "off") {
+        hudGoster("Önce bir altyazı izi seçin.");
+        return;
+    }
+    if (altyaziSenkronCalisiyor) return;
+
+    const epToken = aktifEpisodeToken;
+    const hedefYol = aktifBolum.tam_yol;
+    const hedefSubId = aktifSubtitleId;
+    altyaziSenkronCalisiyor = true;
+    const sMenu = document.getElementById("subPopupMenu");
+    if (sMenu && sMenu.style.display === "flex") altyaziMenusunuCiz();
+    hudGoster("Ses izi analiz edilip altyazı senkronlanıyor...");
+
     try {
-        if (!track || !track.cues) return;
-        const g = Number(gecikme) || 0.0;
-        for (let i = 0; i < track.cues.length; i++) {
-            const cue = track.cues[i];
-            if (typeof cue._origStart !== "number") cue._origStart = cue.startTime;
-            if (typeof cue._origEnd !== "number") cue._origEnd = cue.endTime;
-            const yeniStart = Math.max(0, cue._origStart + g);
-            const yeniEnd = Math.max(yeniStart + 0.05, cue._origEnd + g);
-            cue.startTime = yeniStart;
-            cue.endTime = yeniEnd;
+        const res = await pywebview.api.altyazi_sese_senkronla(hedefYol, hedefSubId);
+        if (epToken !== aktifEpisodeToken || !aktifBolum || aktifBolum.tam_yol !== hedefYol) return;
+
+        if (res && res.durum === "tamam") {
+            const st = (aktifSubtitleTracks || []).find(t => t.id === hedefSubId);
+            if (st) {
+                if (res.vtt_url) st.vtt_url = res.vtt_url;
+                st.synced = true;
+            }
+            if (res.metin) {
+                aktifCues = parseSubtitleToCues(res.metin);
+            } else if (res.vtt_url) {
+                const resp = await fetch(res.vtt_url);
+                if (resp.ok) {
+                    aktifCues = parseSubtitleToCues(await resp.text());
+                }
+            }
+            videoTrackleriniSenkronizeEt(aktifSubtitleTracks);
+            textTracksSenkronizeEt();
+            altyaziVeZamanGuncelle();
+            altyaziButonEtiketiniGuncelle();
+            const farkMetin = altyaziFarkiBicimle(res.ofset || 0);
+            hudGoster(`Altyazı sese oturtuldu: ${farkMetin}`);
+        } else {
+            hudGoster((res && res.mesaj) || "Altyazı sese oturtulamadı.");
         }
-    } catch (e) {}
+    } catch (e) {
+        hudGoster("Ses senkronizasyonu sırasında hata oluştu.");
+    } finally {
+        altyaziSenkronCalisiyor = false;
+        const m = document.getElementById("subPopupMenu");
+        if (m && m.style.display === "flex") altyaziMenusunuCiz();
+    }
 }
 
-function altyaziGecikmesiniUygula(yeniGecikme) {
-    const temiz = Math.round((Number(yeniGecikme) || 0) * 10) / 10;
-    aktifAltyaziGecikmesi = temiz;
-
-    if (videoElement && videoElement.textTracks) {
-        for (let i = 0; i < videoElement.textTracks.length; i++) {
-            textTrackCuelariniKaydir(videoElement.textTracks[i], temiz);
-        }
+async function altyaziSenkronSifirla() {
+    if (!aktifBolum || !aktifBolum.tam_yol || !altyaziAktif || !aktifSubtitleId || aktifSubtitleId === "off") {
+        return;
     }
+    if (altyaziSenkronCalisiyor) return;
 
-    if (aktifHamCues.length > 0) {
-        aktifCues = aktifHamCues.map(c => {
-            const s = Math.max(0, c.start + temiz);
-            const e = Math.max(s + 0.05, c.end + temiz);
-            return { start: s, end: e, text: c.text };
-        });
-    }
+    const epToken = aktifEpisodeToken;
+    const hedefYol = aktifBolum.tam_yol;
+    const hedefSubId = aktifSubtitleId;
+    altyaziSenkronCalisiyor = true;
+    const sMenu = document.getElementById("subPopupMenu");
+    if (sMenu && sMenu.style.display === "flex") altyaziMenusunuCiz();
 
-    const valEl = document.getElementById("subDelayValue");
-    if (valEl) valEl.innerText = altyaziGecikmeMetni(temiz);
-    textTracksSenkronizeEt();
-    altyaziVeZamanGuncelle();
-}
-
-function altyaziGecikmesiAyarla(delta, sifirla = false) {
-    const yeni = sifirla ? 0.0 : Math.round((aktifAltyaziGecikmesi + delta) * 10) / 10;
-    altyaziGecikmesiniUygula(yeni);
     try {
-        if (aktifBolum && aktifBolum.tam_yol && window.pywebview && pywebview.api && pywebview.api.altyazi_gecikmesi_kaydet) {
-            pywebview.api.altyazi_gecikmesi_kaydet(aktifBolum.tam_yol, yeni);
+        const res = await pywebview.api.altyazi_senkron_sifirla(hedefYol, hedefSubId);
+        if (epToken !== aktifEpisodeToken || !aktifBolum || aktifBolum.tam_yol !== hedefYol) return;
+
+        if (res && res.durum === "tamam") {
+            const st = (aktifSubtitleTracks || []).find(t => t.id === hedefSubId);
+            if (st) {
+                if (res.vtt_url) st.vtt_url = res.vtt_url;
+                st.synced = false;
+            }
+            if (res.metin) {
+                aktifCues = parseSubtitleToCues(res.metin);
+            } else if (res.vtt_url) {
+                const resp = await fetch(res.vtt_url);
+                if (resp.ok) {
+                    aktifCues = parseSubtitleToCues(await resp.text());
+                }
+            }
+            videoTrackleriniSenkronizeEt(aktifSubtitleTracks);
+            textTracksSenkronizeEt();
+            altyaziVeZamanGuncelle();
+            altyaziButonEtiketiniGuncelle();
+            hudGoster("Altyazı orijinal zamana döndürüldü");
+        } else {
+            hudGoster((res && res.mesaj) || "Altyazı sıfırlanamadı.");
         }
-    } catch (e) {}
-    hudGoster("Altyazı Gecikmesi: " + altyaziGecikmeMetni(yeni));
+    } catch (e) {
+        hudGoster("Altyazı sıfırlama hatası.");
+    } finally {
+        altyaziSenkronCalisiyor = false;
+        const m = document.getElementById("subPopupMenu");
+        if (m && m.style.display === "flex") altyaziMenusunuCiz();
+    }
 }
 
 function gecerliOynatmaBilgisiAl() {
@@ -1861,6 +1908,10 @@ function videoTrackleriniSenkronizeEt(tracks) {
         list.forEach(st => {
             if (!st || !st.id || !st.vtt_url) return;
             let trackEl = mevcutMap.get(st.id);
+            if (trackEl && trackEl.getAttribute('src') !== st.vtt_url) {
+                trackEl.remove();
+                trackEl = null;
+            }
             if (!trackEl) {
                 trackEl = document.createElement('track');
                 trackEl.kind = 'subtitles';
@@ -1868,20 +1919,12 @@ function videoTrackleriniSenkronizeEt(tracks) {
                 trackEl.label = st.label || 'Altyazı';
                 trackEl.srclang = st.srclang || 'en';
                 trackEl.src = st.vtt_url;
-                trackEl.addEventListener('load', () => {
-                    if (trackEl.track) {
-                        textTrackCuelariniKaydir(trackEl.track, aktifAltyaziGecikmesi);
-                    }
-                });
                 videoElement.appendChild(trackEl);
-            } else if (trackEl.getAttribute('src') !== st.vtt_url) {
-                trackEl.src = st.vtt_url;
             }
             if (trackEl.track) {
                 const aktifMi = Boolean(altyaziAktif && aktifSubtitleId === st.id);
                 trackEl.default = aktifMi;
                 trackEl.track.mode = aktifMi ? 'hidden' : 'disabled';
-                textTrackCuelariniKaydir(trackEl.track, aktifAltyaziGecikmesi);
                 if (!trackEl._cueListenerAttached) {
                     trackEl._cueListenerAttached = true;
                     trackEl.track.addEventListener('cuechange', () => {
@@ -1939,33 +1982,36 @@ function altyaziMenusunuCiz() {
         sMenu.appendChild(btn);
     });
 
-    const delayBox = document.createElement("div");
-    delayBox.className = "sub-delay-box";
-    delayBox.onclick = (ev) => ev.stopPropagation();
-    delayBox.innerHTML = `
-        <div class="sub-delay-header">
-            <span>Altyazı Gecikmesi</span>
-            <span class="sub-delay-val" id="subDelayValue">${altyaziGecikmeMetni(aktifAltyaziGecikmesi)}</span>
+    const syncBox = document.createElement("div");
+    syncBox.className = "sub-sync-box";
+    syncBox.onclick = (ev) => ev.stopPropagation();
+    const seciliAktif = Boolean(altyaziAktif && aktifSubtitleId && aktifSubtitleId !== "off");
+    const disAttr = (!seciliAktif || altyaziSenkronCalisiyor) ? "disabled" : "";
+    const senkronEtiketi = altyaziSenkronCalisiyor ? "Senkronlanıyor..." : "Sese Göre Senkronla";
+    syncBox.innerHTML = `
+        <div class="sub-sync-header">
+            <span>Ses Senkronizasyonu</span>
         </div>
-        <div class="sub-delay-controls">
-            <button type="button" class="sub-delay-btn" data-delta="-5">-5s</button>
-            <button type="button" class="sub-delay-btn" data-delta="-0.5">-0.5s</button>
-            <button type="button" class="sub-delay-btn sub-delay-reset" data-reset="1">0s</button>
-            <button type="button" class="sub-delay-btn" data-delta="0.5">+0.5s</button>
-            <button type="button" class="sub-delay-btn" data-delta="5">+5s</button>
+        <div class="sub-sync-actions">
+            <button type="button" class="sub-sync-btn-primary" id="btnSubAudioSync" ${disAttr}>${senkronEtiketi}</button>
+            <button type="button" class="sub-sync-btn-reset" id="btnSubSyncReset" ${disAttr} title="Orijinal zamana döndür">Sıfırla</button>
         </div>
     `;
-    delayBox.querySelectorAll(".sub-delay-btn").forEach(b => {
-        b.onclick = (ev) => {
+    const btnSync = syncBox.querySelector("#btnSubAudioSync");
+    if (btnSync) {
+        btnSync.onclick = (ev) => {
             ev.stopPropagation();
-            if (b.dataset.reset === "1") {
-                altyaziGecikmesiAyarla(0, true);
-            } else {
-                altyaziGecikmesiAyarla(parseFloat(b.dataset.delta || "0"), false);
-            }
+            altyaziyiSeseSenkronla();
         };
-    });
-    sMenu.appendChild(delayBox);
+    }
+    const btnReset = syncBox.querySelector("#btnSubSyncReset");
+    if (btnReset) {
+        btnReset.onclick = (ev) => {
+            ev.stopPropagation();
+            altyaziSenkronSifirla();
+        };
+    }
+    sMenu.appendChild(syncBox);
 }
 
 function yapimAnahtariOlustur(ep) {
@@ -2044,7 +2090,6 @@ async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
     if (!subId || subId === "off") {
         altyaziAktif = false;
         aktifSubtitleId = "off";
-        aktifHamCues = [];
         aktifCues = [];
         subOverlay.innerHTML = "";
         subOverlay.style.display = "none";
@@ -2080,11 +2125,12 @@ async function altyaziIziniSec(subId, sessiz = false, kullaniciSecimi = false) {
         }
 
         if (vttMetin) {
-            aktifHamCues = parseSubtitleToCues(vttMetin);
+            aktifCues = parseSubtitleToCues(vttMetin);
             aktifSubtitleId = subId;
             altyaziAktif = true;
             videoTrackleriniSenkronizeEt(aktifSubtitleTracks);
-            altyaziGecikmesiniUygula(aktifAltyaziGecikmesi);
+            textTracksSenkronizeEt();
+            altyaziVeZamanGuncelle();
             altyaziButonEtiketiniGuncelle();
             if (!sessiz) hudGoster(`Altyazı Aktif: ${kaynakAdi}`);
         } else {
@@ -2444,8 +2490,7 @@ async function videoOynat(ep) {
     aktifYapimKey = yapimAnahtariOlustur(ep);
     aktifYapimAyarlari = {};
     kayitliAltyaziUygulandi = false;
-    aktifAltyaziGecikmesi = 0.0;
-    aktifHamCues = [];
+    altyaziSenkronCalisiyor = false;
     sonPeriyodikKayitMs = Date.now();
     aktifAudioTracks = [];
     aktifAudioIdx = 0;
@@ -2480,18 +2525,14 @@ async function videoOynat(ep) {
     subOverlay.style.display = "none";
     bolumCekmecesiniKapat();
 
-    const [dbSaniye, kayitliAyar, dbGecikme] = await Promise.all([
+    const [dbSaniye, kayitliAyar] = await Promise.all([
         pywebview.api.son_saniyeyi_getir(ep.tam_yol),
         (aktifYapimKey && pywebview.api.yapim_ayari_getir)
             ? pywebview.api.yapim_ayari_getir(aktifYapimKey).catch(() => ({}))
-            : Promise.resolve({}),
-        (pywebview.api.altyazi_gecikmesi_getir)
-            ? pywebview.api.altyazi_gecikmesi_getir(ep.tam_yol).catch(() => 0)
-            : Promise.resolve(0)
+            : Promise.resolve({})
     ]);
     if (epToken !== aktifEpisodeToken) return;
 
-    aktifAltyaziGecikmesi = (typeof dbGecikme === "number" && !isNaN(dbGecikme) && isFinite(dbGecikme)) ? dbGecikme : 0.0;
     aktifYapimAyarlari = (kayitliAyar && typeof kayitliAyar === "object") ? kayitliAyar : {};
     if (typeof aktifYapimAyarlari.oynatma_hizi === "number" && aktifYapimAyarlari.oynatma_hizi > 0) {
         const eslesenHizIdx = hizlar.findIndex(h => Math.abs(h - aktifYapimAyarlari.oynatma_hizi) < 0.01);
@@ -2730,8 +2771,7 @@ async function oynaticiKapat() {
     aktifYapimKey = null;
     aktifYapimAyarlari = {};
     kayitliAltyaziUygulandi = false;
-    aktifAltyaziGecikmesi = 0.0;
-    aktifHamCues = [];
+    altyaziSenkronCalisiyor = false;
     aktifHlsSessionId = null;
     aktifCues = [];
     aktifAudioTracks = [];

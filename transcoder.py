@@ -17,6 +17,11 @@ import json
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) if IS_WIN else 0
@@ -112,12 +117,15 @@ def aktif_klasor_guncelle(yeni_yol):
     global AKTIF_KLASOR
     AKTIF_KLASOR = yeni_yol
 
-def _ffmpeg_sureci_sonlandir(proc):
-    """Tekil bir FFmpeg alt sürecini terminate()/kill() ile güvenli ve kesin biçimde sonlandırır."""
+def _ffmpeg_sureci_sonlandir(proc, hizli=False):
+    """Tekil bir FFmpeg alt sürecini güvenli biçimde sonlandırır; hizli=True iken beklemeden kill() uygular."""
     if not proc:
         return
     try:
         if proc.poll() is None:
+            if hizli:
+                proc.kill()
+                return
             proc.terminate()
             try:
                 proc.wait(timeout=0.25)
@@ -132,24 +140,27 @@ def _ffmpeg_sureci_sonlandir(proc):
     except Exception:
         pass
 
-def _tum_aktif_ffmpeg_sonlandir():
-    """FFMPEG_LOCK altında çalışan tüm FFmpeg süreçlerini durdurur ve yarım kalmış önbellek oturumlarını temizler."""
+def _tum_aktif_ffmpeg_sonlandir(hizli=False):
+    """Çalışan tüm FFmpeg süreçlerini durdurur ve yarım kalmış önbellek oturumlarını temizler."""
     global AKTIF_FFMPEG_PROCESS
-    tum_proclar = set(_AKTIF_FFMPEG_PROCLAR)
+    tum_proclar = set(list(_AKTIF_FFMPEG_PROCLAR))
     if AKTIF_HLS_OTURUM.get("proc"):
         tum_proclar.add(AKTIF_HLS_OTURUM.get("proc"))
     if AKTIF_FFMPEG_PROCESS:
         tum_proclar.add(AKTIF_FFMPEG_PROCESS)
-    for oturum in HLS_OTURUM_ONBELLEK.values():
+    for oturum in list(HLS_OTURUM_ONBELLEK.values()):
         if oturum.get("proc"):
             tum_proclar.add(oturum.get("proc"))
 
     for p in tum_proclar:
-        _ffmpeg_sureci_sonlandir(p)
+        _ffmpeg_sureci_sonlandir(p, hizli=hizli)
 
     _AKTIF_FFMPEG_PROCLAR.clear()
     AKTIF_HLS_OTURUM["proc"] = None
     AKTIF_FFMPEG_PROCESS = None
+
+    if hizli:
+        return
 
     for k, oturum in list(HLS_OTURUM_ONBELLEK.items()):
         oturum["proc"] = None
@@ -167,25 +178,30 @@ def _tum_aktif_ffmpeg_sonlandir():
             if s_dir and os.path.isdir(s_dir):
                 shutil.rmtree(s_dir, ignore_errors=True)
 
-def aktif_transcode_durdur(onbellek_temizle=False):
+def aktif_transcode_durdur(onbellek_temizle=False, hizli=False):
     """
     Oynatıcı kapandığında veya geri çıkıldığında çalışan tüm aktif FFmpeg süreçlerini kesin olarak
-    sonlandırır. onbellek_temizle=True ise tüm geçici HLS klasörlerini de diskten siler.
+    sonlandırır. onbellek_temizle=True ise geçici HLS klasörlerini siler; hizli=True iken bekleme yapmaz.
     """
-    with FFMPEG_LOCK:
-        _tum_aktif_ffmpeg_sonlandir()
+    ffmpeg_kilit_alindi = FFMPEG_LOCK.acquire(blocking=not hizli)
+    try:
+        _tum_aktif_ffmpeg_sonlandir(hizli=hizli)
         if onbellek_temizle:
-            with _SUB_EXTRACT_LOCK:
+            sub_kilit_alindi = _SUB_EXTRACT_LOCK.acquire(blocking=not hizli)
+            try:
                 for p in list(_AKTIF_SUB_PROCLAR):
-                    _ffmpeg_sureci_sonlandir(p)
+                    _ffmpeg_sureci_sonlandir(p, hizli=hizli)
                 _AKTIF_SUB_PROCLAR.clear()
-                for ev in _SUB_EXTRACT_EVENTS.values():
+                for ev in list(_SUB_EXTRACT_EVENTS.values()):
                     ev.set()
                 _SUB_EXTRACT_EVENTS.clear()
                 _SUB_STATE.clear()
+            finally:
+                if sub_kilit_alindi:
+                    _SUB_EXTRACT_LOCK.release()
             HLS_OTURUM_ONBELLEK.clear()
             if os.path.exists(HLS_ANA_TEMP_DIR):
-                for alt in os.listdir(HLS_ANA_TEMP_DIR):
+                for alt in list(os.listdir(HLS_ANA_TEMP_DIR)):
                     alt_yol = os.path.join(HLS_ANA_TEMP_DIR, alt)
                     if os.path.isdir(alt_yol):
                         try:
@@ -198,8 +214,11 @@ def aktif_transcode_durdur(onbellek_temizle=False):
             AKTIF_HLS_OTURUM["m3u8_path"] = None
             AKTIF_HLS_OTURUM["proc"] = None
             AKTIF_HLS_OTURUM["full_path"] = None
+    finally:
+        if ffmpeg_kilit_alindi:
+            FFMPEG_LOCK.release()
 
-atexit.register(lambda: aktif_transcode_durdur(onbellek_temizle=True))
+atexit.register(lambda: aktif_transcode_durdur(onbellek_temizle=True, hizli=True))
 
 def _ffmpeg_hata_okuyucu(proc, etiket="FFmpeg"):
     """FFmpeg stderr çıktısını arka planda okuyup hata oluştuğunda terminale yazdırır."""
@@ -896,6 +915,7 @@ class VideoStreamHandler(SimpleHTTPRequestHandler):
 
 class ReusableThreadingServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
 def sunucuyu_baslat():
     try:
@@ -1009,6 +1029,50 @@ def _altyazi_onbellek_klasoru(tam_yol):
     os.makedirs(hedef_klasor, exist_ok=True)
     return hedef_klasor
 
+def _kalici_senkron_koku():
+    """Senkronize edilmiş altyazıların uygulama kapansa bile kalıcı saklandığı dizini döndürür."""
+    if IS_MAC:
+        kok = os.path.expanduser("~/Library/Application Support/Noctis/synced_subs")
+    elif IS_WIN:
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+        kok = os.path.join(local_app, "Noctis", "synced_subs")
+    else:
+        kok = os.path.expanduser("~/.local/share/Noctis/synced_subs")
+    return kok
+
+def _kalici_senkron_yollari(tam_yol, sub_id):
+    """Verilen video + sub_id için kalıcı senkronize .vtt ve orijinal yedek .orig.vtt yollarını döndürür."""
+    norm_yol = os.path.normpath(tam_yol)
+    try:
+        st = os.stat(norm_yol)
+        imza = f"{norm_yol}|{st.st_size}|{int(st.st_mtime)}"
+    except Exception:
+        imza = norm_yol
+    video_hash = hashlib.md5(imza.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    sub_hash = hashlib.md5(str(sub_id or "default").encode("utf-8", errors="ignore")).hexdigest()[:12]
+    klasor = os.path.join(_kalici_senkron_koku(), video_hash)
+    os.makedirs(klasor, exist_ok=True)
+    return (
+        os.path.join(klasor, f"{sub_hash}.vtt"),
+        os.path.join(klasor, f"{sub_hash}.orig.vtt"),
+    )
+
+def _kalici_senkron_varsa_uygula(tam_yol, sub_id, vtt_hedef):
+    """Bu video + sub_id için daha önce sese oturtulmuş kalıcı altyazı varsa hedef .vtt üzerine uygular."""
+    if not tam_yol or not sub_id or not vtt_hedef:
+        return False
+    try:
+        sync_vtt, _ = _kalici_senkron_yollari(tam_yol, sub_id)
+        if os.path.isfile(sync_vtt) and os.path.getsize(sync_vtt) > 20:
+            os.makedirs(os.path.dirname(vtt_hedef), exist_ok=True)
+            tmp_vtt = f"{vtt_hedef}.{uuid.uuid4().hex[:6]}.sync.vtt"
+            shutil.copyfile(sync_vtt, tmp_vtt)
+            os.replace(tmp_vtt, vtt_hedef)
+            return True
+    except Exception:
+        pass
+    return False
+
 def _gomulu_altyazi_vtt_yolu(tam_yol, stream_idx=None, sub_ord=0):
     """Geçici HLS klasörü altında ilgili gömülü altyazı akışının .vtt dosya yolunu döndürür."""
     klasor = _altyazi_onbellek_klasoru(tam_yol)
@@ -1029,6 +1093,70 @@ def _saniye_vtt_etiketine(saniye):
     dakika, kalan = divmod(kalan, 60_000)
     sn, ms = divmod(kalan, 1000)
     return f"{saat:02d}:{dakika:02d}:{sn:02d}.{ms:03d}"
+
+_VTT_ZAMAN_SATIR_RE = re.compile(
+    r"^((?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{2,3})\s*-->\s*((?:\d{1,3}:)?\d{1,2}:\d{2}[.,]\d{2,3})(.*)$"
+)
+
+def _vtt_cuelari_oku(vtt_yolu):
+    """WebVTT dosyasındaki tüm (baslangic_sn, bitis_sn) zaman aralıklarını döndürür."""
+    cuelar = []
+    if not vtt_yolu or not os.path.isfile(vtt_yolu):
+        return cuelar
+    try:
+        with open(vtt_yolu, "r", encoding="utf-8", errors="replace") as f:
+            for satir in f:
+                m = _VTT_ZAMAN_SATIR_RE.match(satir.strip())
+                if not m:
+                    continue
+                bas = _zaman_etiketi_saniyeye(m.group(1))
+                bit = _zaman_etiketi_saniyeye(m.group(2))
+                if bit > bas >= 0.0:
+                    cuelar.append((bas, bit))
+    except Exception:
+        pass
+    return cuelar
+
+def _vtt_zaman_donustur(kaynak_vtt, hedef_vtt, ofset_sn, oran=1.0):
+    """Kaynak .vtt içindeki tüm zaman damgalarına (t * oran + ofset_sn) dönüşümü uygulayıp hedefe atomik yazar."""
+    if not kaynak_vtt or not os.path.isfile(kaynak_vtt):
+        return False
+    tmp_vtt = f"{hedef_vtt}.{uuid.uuid4().hex[:6]}.shift.vtt"
+    try:
+        with open(kaynak_vtt, "r", encoding="utf-8", errors="replace") as f:
+            satirlar = f.read().splitlines()
+
+        degisti = False
+        yeni_satirlar = []
+        for satir in satirlar:
+            m = _VTT_ZAMAN_SATIR_RE.match(satir.strip())
+            if not m:
+                yeni_satirlar.append(satir)
+                continue
+            bas = _zaman_etiketi_saniyeye(m.group(1))
+            bit = _zaman_etiketi_saniyeye(m.group(2))
+            yeni_bas = max(0.0, bas * float(oran) + float(ofset_sn))
+            yeni_bit = max(yeni_bas + 0.05, bit * float(oran) + float(ofset_sn))
+            kuyruk = m.group(3) or ""
+            yeni_satirlar.append(f"{_saniye_vtt_etiketine(yeni_bas)} --> {_saniye_vtt_etiketine(yeni_bit)}{kuyruk}")
+            degisti = True
+
+        if not degisti:
+            return False
+
+        os.makedirs(os.path.dirname(os.path.abspath(hedef_vtt)), exist_ok=True)
+        with open(tmp_vtt, "w", encoding="utf-8") as f:
+            f.write("\n".join(yeni_satirlar) + "\n")
+        os.replace(tmp_vtt, hedef_vtt)
+        return True
+    except Exception:
+        return False
+    finally:
+        if os.path.isfile(tmp_vtt):
+            try:
+                os.remove(tmp_vtt)
+            except Exception:
+                pass
 
 def _video_baslangic_ofseti_getir(tam_yol, probe_data=None):
     """FFprobe üzerinden video akışının start_time başlangıç ofsetini saniye cinsinden döndürür."""
@@ -1273,7 +1401,7 @@ def _srclang_kodu(lang):
         return l_clean[:2]
     return "en"
 
-def _vtt_url_olustur(vtt_path):
+def _vtt_url_olustur(vtt_path, cache_bust=False):
     """Geçici HLS altyazı klasöründeki .vtt dosyası için yerel HTTP URL'si döndürür."""
     try:
         rel = os.path.relpath(os.path.normpath(vtt_path), os.path.normpath(HLS_SUBS_TEMP_DIR))
@@ -1281,7 +1409,10 @@ def _vtt_url_olustur(vtt_path):
         if len(parcalar) >= 2:
             klasor_hash = urllib.parse.quote(parcalar[-2])
             dosya_adi = urllib.parse.quote(parcalar[-1])
-            return f"http://127.0.0.1:8888/hls-subs/{klasor_hash}/{dosya_adi}"
+            url = f"http://127.0.0.1:8888/hls-subs/{klasor_hash}/{dosya_adi}"
+            if cache_bust:
+                url += f"?v={int(time.time() * 1000)}"
+            return url
     except Exception:
         pass
     return ""
@@ -1365,6 +1496,12 @@ def _harici_dosya_izlerini_tara(tam_yol, vtt_olustur=False):
                     continue
                 vtt_path, vtt_url = vp, vu
 
+            synced_flag = False
+            if vtt_olustur and vtt_path:
+                synced_flag = _kalici_senkron_varsa_uygula(tam_yol, f"ext:{tam_sub_yolu}", vtt_path)
+                if synced_flag:
+                    vtt_url = _vtt_url_olustur(vtt_path, cache_bust=True) or vtt_url
+
             sonuc.append({
                 "id": f"ext:{tam_sub_yolu}",
                 "source": "external",
@@ -1378,6 +1515,7 @@ def _harici_dosya_izlerini_tara(tam_yol, vtt_olustur=False):
                 "is_cc": is_cc,
                 "is_signs": False,
                 "is_english": is_eng,
+                "synced": synced_flag,
                 "ready": bool(vtt_url) if vtt_olustur else True,
             })
     return sonuc
@@ -1485,6 +1623,332 @@ def _opensubtitles_aday_puanla(aday, profil):
                 break
     return puan + extra
 
+def altyaziyi_sese_senkronla(video_yolu, vtt_yolu, orig_yedek_yolu=None):
+    """
+    FFmpeg ile videonun ses izini 16 kHz mono ham PCM olarak akıtır, 100 ms'lik pencerelerde
+    konuşma enerji zarfını çıkarır ve .vtt konuşma maskesiyle FFT çapraz korelasyonu
+    üzerinden (-120s..+120s, hız oranları 1.0, 23.976/25.0, 25.0/23.976) en iyi kaymayı
+    bularak .vtt zaman damgalarını günceller.
+    """
+    if np is None:
+        return {"durum": "hata", "mesaj": "numpy modülü bulunamadı."}
+    if not video_yolu or not os.path.isfile(video_yolu):
+        return {"durum": "hata", "mesaj": "Video dosyası bulunamadı."}
+    if not vtt_yolu or not os.path.isfile(vtt_yolu):
+        return {"durum": "hata", "mesaj": "Altyazı dosyası bulunamadı."}
+
+    norm_video = os.path.normpath(video_yolu)
+    kaynak_vtt = vtt_yolu
+    if orig_yedek_yolu:
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(orig_yedek_yolu)), exist_ok=True)
+            if os.path.isfile(orig_yedek_yolu) and os.path.getsize(orig_yedek_yolu) > 20:
+                kaynak_vtt = orig_yedek_yolu
+            else:
+                shutil.copyfile(vtt_yolu, orig_yedek_yolu)
+                kaynak_vtt = orig_yedek_yolu
+        except Exception:
+            kaynak_vtt = vtt_yolu
+
+    cuelar = _vtt_cuelari_oku(kaynak_vtt)
+    if len(cuelar) < 3:
+        return {"durum": "hata", "mesaj": "Senkronizasyon için yeterli altyazı satırı yok."}
+
+    ffmpeg_bin = _binary_bul("ffmpeg")
+    cmd = [
+        ffmpeg_bin, "-v", "error",
+        "-i", norm_video,
+        "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le",
+        "pipe:1",
+    ]
+    pencere_ornek = 1600   # 100 ms @ 16 kHz
+    pencere_bayt = pencere_ornek * 2
+    okuma_blok = pencere_bayt * 500  # ~50 sn / blok
+    max_pencere = 144000   # Azami 4 saat
+    rms_bloklar = []
+    toplam_pencere = 0
+
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **SUBPROCESS_FLAGS
+        )
+        with _SUB_EXTRACT_LOCK:
+            _AKTIF_SUB_PROCLAR.add(proc)
+
+        artik = b""
+        while toplam_pencere < max_pencere:
+            parca = proc.stdout.read(okuma_blok) if proc.stdout else b""
+            if not parca:
+                break
+            veri = artik + parca
+            tam_bayt = (len(veri) // pencere_bayt) * pencere_bayt
+            artik = veri[tam_bayt:]
+            if tam_bayt <= 0:
+                continue
+            ornekler = np.frombuffer(veri[:tam_bayt], dtype=np.int16).astype(np.float32)
+            kareler = ornekler.reshape(-1, pencere_ornek)
+            blok_rms = np.sqrt(np.mean(kareler * kareler, axis=1))
+            if toplam_pencere + len(blok_rms) > max_pencere:
+                blok_rms = blok_rms[:max_pencere - toplam_pencere]
+            rms_bloklar.append(blok_rms)
+            toplam_pencere += len(blok_rms)
+
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            _ffmpeg_sureci_sonlandir(proc, hizli=True)
+    except Exception as e:
+        if proc and proc.poll() is None:
+            _ffmpeg_sureci_sonlandir(proc, hizli=True)
+        return {"durum": "hata", "mesaj": f"Ses çözümleme hatası: {e}"}
+    finally:
+        if proc:
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            with _SUB_EXTRACT_LOCK:
+                _AKTIF_SUB_PROCLAR.discard(proc)
+
+    if not rms_bloklar:
+        return {"durum": "hata", "mesaj": "Video ses verisi okunamadı."}
+
+    rms = np.concatenate(rms_bloklar)
+    if len(rms) < 20:
+        return {"durum": "hata", "mesaj": "Video süresi otomatik senkronizasyon için çok kısa."}
+
+    med = float(np.median(rms))
+    p25 = float(np.percentile(rms, 25))
+    olcek = max(med, p25, 1.0)
+    env = np.log1p(rms / olcek)
+    p99 = float(np.percentile(env, 99.5))
+    env = np.clip(env, 0.0, max(p99, 1e-6))
+    env_std = float(env.std())
+    if env_std < 1e-6:
+        return {"durum": "hata", "mesaj": "Ses izinde belirgin konuşma dinamiği bulunamadı."}
+    env = (env - float(env.mean())) / env_std
+
+    n_env = len(env)
+    max_cue_bit = max(bit for _, bit in cuelar)
+    oranlar = (1.0, 23.976 / 25.0, 25.0 / 23.976)
+
+    en_iyi_ofset = 0.0
+    en_iyi_oran = 1.0
+    en_iyi_skor = -1e9
+    baz_skor = None
+
+    for oran in oranlar:
+        if oran != 1.0 and max_cue_bit < 120.0:
+            continue
+        n_mask = min(max(n_env, int(np.ceil(max_cue_bit * oran * 10.0)) + 2), n_env + 2400)
+        if n_mask < 20:
+            continue
+        mask = np.zeros(n_mask, dtype=np.float32)
+        for bas, bit in cuelar:
+            s_i = int(round(bas * oran * 10.0))
+            e_i = int(round(bit * oran * 10.0))
+            if e_i <= 0 or s_i >= n_mask:
+                continue
+            s_clamped = max(0, s_i)
+            e_clamped = min(n_mask, max(s_clamped + 1, e_i))
+            mask[s_clamped:e_clamped] = 1.0
+
+        if float(mask.sum()) < 5.0:
+            continue
+        m_std = float(mask.std())
+        if m_std < 1e-6:
+            continue
+        mask_norm = (mask - float(mask.mean())) / m_std
+
+        n_fft = 1 << int(np.ceil(np.log2(max(2, n_env + n_mask - 1))))
+        corr = np.fft.irfft(
+            np.fft.rfft(env, n_fft) * np.conj(np.fft.rfft(mask_norm, n_fft)),
+            n_fft,
+        )
+
+        max_pos_lag = min(1200, n_env - 1)
+        max_neg_lag = min(1200, n_mask - 1)
+
+        lag_parcalari = []
+        val_parcalari = []
+        ov_parcalari = []
+
+        if max_neg_lag >= 1:
+            neg_lags = np.arange(-max_neg_lag, 0, dtype=np.int32)
+            lag_parcalari.append(neg_lags)
+            val_parcalari.append(corr[n_fft + neg_lags])
+            ov_parcalari.append(np.minimum(n_env, n_mask + neg_lags).astype(np.float32))
+
+        pos_lags = np.arange(0, max_pos_lag + 1, dtype=np.int32)
+        lag_parcalari.append(pos_lags)
+        val_parcalari.append(corr[pos_lags])
+        ov_parcalari.append(np.minimum(n_env - pos_lags, n_mask).astype(np.float32))
+
+        lags = np.concatenate(lag_parcalari)
+        vals = np.concatenate(val_parcalari)
+        overlaps = np.concatenate(ov_parcalari)
+
+        min_ov = float(max(20, int(0.25 * min(n_env, n_mask))))
+        gecerli = overlaps >= min_ov
+        if not np.any(gecerli):
+            continue
+
+        norm_corr = vals[gecerli] / overlaps[gecerli]
+        gecerli_lags = lags[gecerli]
+        tepe_idx = int(np.argmax(norm_corr))
+        skor = float(norm_corr[tepe_idx])
+        ofset_sn = round(float(gecerli_lags[tepe_idx]) * 0.1, 2)
+
+        if oran == 1.0:
+            baz_skor = skor
+            en_iyi_skor = skor
+            en_iyi_ofset = ofset_sn
+            en_iyi_oran = 1.0
+        elif baz_skor is None or (skor > max(baz_skor * 1.08, baz_skor + 0.025) and skor > en_iyi_skor):
+            en_iyi_skor = skor
+            en_iyi_ofset = ofset_sn
+            en_iyi_oran = oran
+
+    if baz_skor is None and en_iyi_skor <= -1e8:
+        return {"durum": "hata", "mesaj": "Ses ile altyazı eşleştirilemedi."}
+
+    if abs(en_iyi_ofset) < 0.05 and abs(en_iyi_oran - 1.0) < 1e-4:
+        if kaynak_vtt != vtt_yolu:
+            shutil.copyfile(kaynak_vtt, vtt_yolu)
+        return {"durum": "tamam", "ofset": 0.0, "oran": 1.0, "skor": round(en_iyi_skor, 4)}
+
+    if not _vtt_zaman_donustur(kaynak_vtt, vtt_yolu, en_iyi_ofset, en_iyi_oran):
+        return {"durum": "hata", "mesaj": "Altyazı zaman damgaları güncellenemedi."}
+
+    return {
+        "durum": "tamam",
+        "ofset": round(en_iyi_ofset, 2),
+        "oran": float(en_iyi_oran),
+        "skor": round(en_iyi_skor, 4),
+    }
+
+def _sub_state_vtt_yenile(norm_yol, sub_id, vtt_path, synced, cache_bust=True):
+    """_SUB_STATE ve aktif track listesi içindeki ilgili izin URL ve senkron durumunu günceller."""
+    yeni_url = _vtt_url_olustur(vtt_path, cache_bust=cache_bust)
+    with _SUB_EXTRACT_LOCK:
+        kayit = _SUB_STATE.get(norm_yol)
+        if kayit:
+            for tr in kayit.get("tracks", []):
+                if tr.get("id") == sub_id:
+                    tr["vtt_path"] = vtt_path
+                    if yeni_url:
+                        tr["vtt_url"] = yeni_url
+                    tr["synced"] = bool(synced)
+                    tr["ready"] = True
+    return yeni_url
+
+def _sub_id_vtt_yolu_coz(norm_yol, sub_id):
+    """Verilen video ve sub_id için geçici HLS altındaki düzenlenebilir .vtt dosya yolunu çözer."""
+    with _SUB_EXTRACT_LOCK:
+        kayit = _SUB_STATE.get(norm_yol)
+        if kayit:
+            for idx, tr in enumerate(kayit.get("tracks", [])):
+                if tr.get("id") == sub_id:
+                    vp = tr.get("vtt_path")
+                    if sub_id.startswith("ext:") and (not vp or not str(vp).startswith(HLS_SUBS_TEMP_DIR) or not os.path.isfile(vp)):
+                        yeni_vp, _ = _harici_altyazi_vtt_hazirla(norm_yol, sub_id[4:], idx)
+                        if yeni_vp:
+                            vp = yeni_vp
+                    if vp and os.path.isfile(vp):
+                        return vp, tr.get("label") or "Altyazı"
+
+    if sub_id.startswith("ext:"):
+        ext_path = sub_id[4:]
+        if os.path.isfile(ext_path):
+            vp, _ = _harici_altyazi_vtt_hazirla(norm_yol, ext_path, 0)
+            if vp and os.path.isfile(vp):
+                return vp, f"Harici ({os.path.basename(ext_path)})"
+
+    res = altyazi_izi_yukle(norm_yol, sub_id, bekleme_sn=10.0)
+    if res.get("durum") == "tamam":
+        with _SUB_EXTRACT_LOCK:
+            kayit = _SUB_STATE.get(norm_yol)
+            if kayit:
+                for tr in kayit.get("tracks", []):
+                    if tr.get("id") == sub_id and tr.get("vtt_path") and os.path.isfile(tr["vtt_path"]):
+                        return tr["vtt_path"], tr.get("label") or "Altyazı"
+        if sub_id.startswith("emb:"):
+            parts = sub_id.split(":")
+            sub_ord = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+            stream_idx = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+            vp = _gomulu_altyazi_vtt_yolu(norm_yol, stream_idx, sub_ord)
+            if os.path.isfile(vp):
+                return vp, res.get("kaynak") or "Altyazı"
+
+    return None, "Altyazı"
+
+def altyazi_izini_sese_senkronla(tam_yol, sub_id):
+    """Seçili altyazı izini videonun ses izine göre otomatik senkronlar ve kalıcı olarak kaydeder."""
+    if not tam_yol or not sub_id or sub_id == "off":
+        return {"durum": "hata", "mesaj": "Önce bir altyazı izi seçin."}
+
+    norm_yol = os.path.normpath(tam_yol)
+    vtt_path, etiket = _sub_id_vtt_yolu_coz(norm_yol, sub_id)
+    if not vtt_path or not os.path.isfile(vtt_path):
+        return {"durum": "hata", "mesaj": "Aktif altyazı dosyası henüz hazır değil."}
+
+    sync_vtt, orig_vtt = _kalici_senkron_yollari(norm_yol, sub_id)
+    sonuc = altyaziyi_sese_senkronla(norm_yol, vtt_path, orig_yedek_yolu=orig_vtt)
+    if sonuc.get("durum") != "tamam":
+        return sonuc
+
+    try:
+        tmp_sync = f"{sync_vtt}.{uuid.uuid4().hex[:6]}.tmp.vtt"
+        shutil.copyfile(vtt_path, tmp_sync)
+        os.replace(tmp_sync, sync_vtt)
+    except Exception:
+        pass
+
+    vtt_url = _sub_state_vtt_yenile(norm_yol, sub_id, vtt_path, synced=True, cache_bust=True)
+    okunan = _altyazi_oku(vtt_path, etiket)
+    return {
+        "durum": "tamam",
+        "id": sub_id,
+        "ofset": sonuc.get("ofset", 0.0),
+        "oran": sonuc.get("oran", 1.0),
+        "vtt_url": vtt_url,
+        "metin": okunan.get("metin", "") if okunan.get("durum") == "tamam" else "",
+        "kaynak": etiket,
+    }
+
+def altyazi_izini_sifirla(tam_yol, sub_id):
+    """Senkronize edilmiş altyazı izini orijinal zamanlamasına geri döndürür."""
+    if not tam_yol or not sub_id or sub_id == "off":
+        return {"durum": "hata", "mesaj": "Aktif bir altyazı izi yok."}
+
+    norm_yol = os.path.normpath(tam_yol)
+    vtt_path, etiket = _sub_id_vtt_yolu_coz(norm_yol, sub_id)
+    if not vtt_path or not os.path.isfile(vtt_path):
+        return {"durum": "hata", "mesaj": "Aktif altyazı dosyası bulunamadı."}
+
+    sync_vtt, orig_vtt = _kalici_senkron_yollari(norm_yol, sub_id)
+    if os.path.isfile(orig_vtt) and os.path.getsize(orig_vtt) > 20:
+        tmp_vtt = f"{vtt_path}.{uuid.uuid4().hex[:6]}.orig.vtt"
+        shutil.copyfile(orig_vtt, tmp_vtt)
+        os.replace(tmp_vtt, vtt_path)
+    if os.path.isfile(sync_vtt):
+        try:
+            os.remove(sync_vtt)
+        except Exception:
+            pass
+
+    vtt_url = _sub_state_vtt_yenile(norm_yol, sub_id, vtt_path, synced=False, cache_bust=True)
+    okunan = _altyazi_oku(vtt_path, etiket)
+    return {
+        "durum": "tamam",
+        "id": sub_id,
+        "vtt_url": vtt_url,
+        "metin": okunan.get("metin", "") if okunan.get("durum") == "tamam" else "",
+        "kaynak": etiket,
+    }
+
 def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, item_type=None):
     """
     Dosyada metin tabanlı gömülü altyazı bulunmadığında OpenSubtitles Stremio v3
@@ -1554,12 +2018,29 @@ def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, it
                 vtt_path, vtt_url = _metin_vtt_dosyasina_yaz(tam_yol, dosya_adi, ham_metin)
                 if not vtt_path or not vtt_url:
                     continue
+
+                sub_id = f"os:{dil_kodu}:{idx}"
+                sync_vtt, orig_vtt = _kalici_senkron_yollari(tam_yol, sub_id)
+                kalici_var = _kalici_senkron_varsa_uygula(tam_yol, sub_id, vtt_path)
+                otomatik_senkron = kalici_var
+                if not kalici_var:
+                    sync_sonuc = altyaziyi_sese_senkronla(tam_yol, vtt_path, orig_yedek_yolu=orig_vtt)
+                    if sync_sonuc.get("durum") == "tamam":
+                        otomatik_senkron = True
+                        try:
+                            tmp_sync = f"{sync_vtt}.{uuid.uuid4().hex[:6]}.tmp.vtt"
+                            shutil.copyfile(vtt_path, tmp_sync)
+                            os.replace(tmp_sync, sync_vtt)
+                        except Exception:
+                            pass
+                vtt_url = _vtt_url_olustur(vtt_path, cache_bust=otomatik_senkron) or vtt_url
+
                 etiket = "English (OpenSubtitles)" if dil_kodu == "eng" else "Turkish (OpenSubtitles)"
                 is_cc = bool(aday.get("hearing_impaired")) or _cc_sdh_mi(str(aday.get("title") or ""))
                 if is_cc and "cc" not in etiket.lower() and "sdh" not in etiket.lower():
                     etiket = f"{etiket} [SDH]"
                 indirilenler.append({
-                    "id": f"os:{dil_kodu}:{idx}",
+                    "id": sub_id,
                     "source": "opensubtitles",
                     "language": dil_kodu,
                     "srclang": "en" if dil_kodu == "eng" else "tr",
@@ -1571,6 +2052,7 @@ def _opensubtitles_altyazi_indir(tam_yol, imdb_id, season=None, episode=None, it
                     "is_cc": is_cc,
                     "is_signs": False,
                     "is_english": (dil_kodu == "eng"),
+                    "synced": otomatik_senkron,
                     "ready": True,
                 })
                 break
@@ -1646,8 +2128,10 @@ def _coklu_gomulu_altyazi_cikar(tam_yol, embedded_tracks, video_offset=0.0):
     for tr in embedded_tracks:
         vtt_hedef = tr["vtt_path"]
         if os.path.isfile(vtt_hedef) and os.path.getsize(vtt_hedef) > 20:
+            synced = _kalici_senkron_varsa_uygula(norm_yol, tr["id"], vtt_hedef)
             item = dict(tr)
-            item["vtt_url"] = _vtt_url_olustur(vtt_hedef)
+            item["synced"] = synced
+            item["vtt_url"] = _vtt_url_olustur(vtt_hedef, cache_bust=synced)
             item["ready"] = True
             hazirlar.append(item)
     return hazirlar
@@ -1879,8 +2363,14 @@ def altyazi_izi_yukle(tam_yol, sub_id=None, sub_tracks=None, bekleme_sn=30.0):
                 eslesen = next((x for x in sub_tracks if x.get("id") == sub_id), None)
                 if eslesen and eslesen.get("label"):
                     etiket = eslesen["label"]
-            res = _altyazi_oku(ext_path, etiket)
+            vp, _ = _harici_altyazi_vtt_hazirla(tam_yol, ext_path, 0)
+            hedef_oku = vp if vp and os.path.isfile(vp) else ext_path
+            if vp and os.path.isfile(vp):
+                _kalici_senkron_varsa_uygula(tam_yol, sub_id, vp)
+            res = _altyazi_oku(hedef_oku, etiket)
             res["id"] = sub_id
+            if vp and os.path.isfile(vp):
+                res["vtt_url"] = _vtt_url_olustur(vp)
             return res
         return {"durum": "yok", "id": sub_id}
 
@@ -1919,6 +2409,7 @@ def altyazi_izi_yukle(tam_yol, sub_id=None, sub_tracks=None, bekleme_sn=30.0):
             )
 
         if os.path.isfile(vtt_hedef) and os.path.getsize(vtt_hedef) > 20:
+            _kalici_senkron_varsa_uygula(tam_yol, sub_id, vtt_hedef)
             res = _altyazi_oku(vtt_hedef, etiket)
             res["id"] = sub_id
             res["vtt_url"] = _vtt_url_olustur(vtt_hedef)

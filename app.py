@@ -3,6 +3,8 @@ import re
 import sys
 import json
 import time
+import atexit
+import signal
 import base64
 import shutil
 import tempfile
@@ -22,7 +24,7 @@ import database
 import transcoder
 import catalog
 
-VARSAYILAN_SURUM = "2.1.2"
+VARSAYILAN_SURUM = "2.1.3"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
@@ -223,6 +225,9 @@ class Api:
     def __init__(self):
         self._son_imza = None
         self._izleyici_aktif = False
+        self._aktif_izleme = {}
+        self._izleme_lock = threading.Lock()
+        self._kapaniyor = False
 
     def _klasor_imzasi_hesapla(self, klasor_yolu):
         try:
@@ -253,15 +258,19 @@ class Api:
         def _izle():
             while True:
                 time.sleep(3.5)
+                if self._kapaniyor:
+                    return
                 try:
                     ayarlar = database.ayarlari_getir()
                     klasor = ayarlar.get('son_klasor', '')
                     if not klasor or not Path(klasor).exists():
                         continue
                     yeni_imza = self._klasor_imzasi_hesapla(klasor)
+                    if self._kapaniyor:
+                        return
                     if self._son_imza is not None and yeni_imza != self._son_imza:
                         self._son_imza = yeni_imza
-                        if webview.windows:
+                        if webview.windows and not self._kapaniyor:
                             webview.windows[0].evaluate_js("if(window.arkaPlanKutuphaneYenile) window.arkaPlanKutuphaneYenile();")
                     elif self._son_imza is None:
                         self._son_imza = yeni_imza
@@ -654,7 +663,9 @@ rm -rf "{tmp_kok}"
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            threading.Timer(0.3, lambda: os._exit(0)).start()
+            kapanis_timer = threading.Timer(0.3, lambda: os._exit(0))
+            kapanis_timer.daemon = True
+            kapanis_timer.start()
             return {"durum": "baslatildi", "mesaj": "Güncelleme uygulanıyor, Noctis yeniden başlatılıyor..."}
         except Exception:
             try:
@@ -670,7 +681,41 @@ rm -rf "{tmp_kok}"
     def altyazi_gecikmesi_getir(self, yol): return database.altyazi_gecikmesi_getir(yol)
     def altyazi_gecikmesi_kaydet(self, yol, gecikme_sn): return database.altyazi_gecikmesi_kaydet(yol, gecikme_sn)
     def son_saniyeyi_getir(self, yol): return database.son_saniyeyi_getir(yol)
-    def ilerleme_kaydet(self, yol, suan, top): return database.ilerleme_kaydet(yol, suan, top)
+    def ilerleme_kaydet(self, yol, suan, top):
+        try:
+            suan_f = float(suan or 0)
+            top_f = float(top or 1)
+        except Exception:
+            suan_f, top_f = 0.0, 1.0
+        if yol and suan_f > 0:
+            with self._izleme_lock:
+                self._aktif_izleme = {
+                    "dosya_yolu": str(yol),
+                    "suan": suan_f,
+                    "toplam": top_f if top_f > 0 else 1.0,
+                }
+        return database.ilerleme_kaydet(yol, suan, top)
+
+    def son_izlemeyi_kaydet(self):
+        with self._izleme_lock:
+            kayit = dict(self._aktif_izleme) if self._aktif_izleme else None
+        if not kayit or not kayit.get("dosya_yolu"):
+            return False
+        try:
+            suan_f = float(kayit.get("suan") or 0)
+            top_f = float(kayit.get("toplam") or 1)
+            if suan_f > 0:
+                return database.ilerleme_kaydet(kayit["dosya_yolu"], suan_f, top_f)
+        except Exception:
+            pass
+        return False
+
+    def altyazi_sese_senkronla(self, yol, sub_id):
+        return transcoder.altyazi_izini_sese_senkronla(yol, sub_id)
+
+    def altyazi_senkron_sifirla(self, yol, sub_id):
+        return transcoder.altyazi_izini_sifirla(yol, sub_id)
+
     def video_analiz_et(self, yol, imdb_id=None, season=None, episode=None):
         return transcoder.video_analiz_et(yol, altyazi_cikart=False, imdb_id=imdb_id, season=season, episode=episode)
     def altyazi_hazirla(self, yol, imdb_id=None, season=None, episode=None, item_type=None):
@@ -684,9 +729,15 @@ rm -rf "{tmp_kok}"
     def hls_baslat(self, dosya_rel, baslangic_sn=0.0, ses_idx=0, ilk_acilis=False):
         return transcoder.hls_oturumu_baslat(dosya_rel, baslangic_sn, ses_idx, initial_open=bool(ilk_acilis))
     def oynatici_durdur(self):
+        self.son_izlemeyi_kaydet()
+        with self._izleme_lock:
+            self._aktif_izleme.clear()
         transcoder.aktif_transcode_durdur()
         return True
     def geri_don(self):
+        self.son_izlemeyi_kaydet()
+        with self._izleme_lock:
+            self._aktif_izleme.clear()
         transcoder.aktif_transcode_durdur()
         return True
     def oynatici_hata_logla(self, kod, mesaj, src=""):
@@ -737,21 +788,43 @@ if __name__ == '__main__':
         height=860,
         background_color='#141414'
     )
-    def _pencere_kapanirken():
+    _kapanis_kilidi = threading.Lock()
+    _kapanis_durumu = {"yapildi": False}
+
+    def _temiz_kapanis(zorla_cikis=True):
+        with _kapanis_kilidi:
+            if _kapanis_durumu["yapildi"]:
+                if zorla_cikis:
+                    os._exit(0)
+                return
+            _kapanis_durumu["yapildi"] = True
+            api._kapaniyor = True
+
         try:
-            durum = window.evaluate_js("window.aktifIlerlemeyiOku ? window.aktifIlerlemeyiOku() : null")
-            if isinstance(durum, dict) and durum.get("dosya_yolu"):
-                suan = float(durum.get("suan") or 0)
-                toplam = float(durum.get("toplam") or 1)
-                if suan > 0:
-                    database.ilerleme_kaydet(durum["dosya_yolu"], suan, toplam)
+            api.son_izlemeyi_kaydet()
         except Exception:
             pass
-        transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+        try:
+            transcoder.aktif_transcode_durdur(onbellek_temizle=True, hizli=True)
+        except Exception:
+            pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        if zorla_cikis:
+            os._exit(0)
 
-    window.events.closing += _pencere_kapanirken
-    window.events.closed += lambda: transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+    window.events.closing += lambda: _temiz_kapanis(zorla_cikis=True)
+    window.events.closed += lambda: _temiz_kapanis(zorla_cikis=True)
+    atexit.register(_temiz_kapanis, False)
+    try:
+        signal.signal(signal.SIGINT, lambda *_: _temiz_kapanis(zorla_cikis=True))
+        signal.signal(signal.SIGTERM, lambda *_: _temiz_kapanis(zorla_cikis=True))
+    except Exception:
+        pass
     try:
         webview.start()
     finally:
-        transcoder.aktif_transcode_durdur(onbellek_temizle=True)
+        _temiz_kapanis(zorla_cikis=True)
