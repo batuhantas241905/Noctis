@@ -7,10 +7,12 @@ import atexit
 import signal
 import base64
 import shutil
+import difflib
 import tempfile
 import threading
 import subprocess
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import requests
 import webview
@@ -23,8 +25,9 @@ else:
 import database
 import transcoder
 import catalog
+import mpv_player
 
-VARSAYILAN_SURUM = "2.1.5"
+VARSAYILAN_SURUM = "2.2.0"
 VARSAYILAN_REPO = "batuhantas241905/medya-oynatici"
 GITHUB_TOKEN = ""
 
@@ -227,16 +230,38 @@ class Api:
         self._izleyici_aktif = False
         self._aktif_izleme = {}
         self._izleme_lock = threading.Lock()
+        self._kutuphane_lock = threading.Lock()
+        self._kutuphane_son_dosyalar = None
+        self._kutuphane_onbellek = None
         self._kapaniyor = False
+        self._mpv = mpv_player.MpvPlayerManager(
+            on_progress=self.ilerleme_kaydet,
+            on_exit=self._mpv_kapandi,
+        )
+
+    def _mpv_kapandi(self, son_oturum=None):
+        """mpv penceresi kapandığında son konumu veritabanına yazıp WAL'ı temizler."""
+        if son_oturum and son_oturum.get("tam_yol") and float(son_oturum.get("time_pos") or 0) > 0:
+            self.ilerleme_kaydet(
+                son_oturum["tam_yol"],
+                float(son_oturum["time_pos"]),
+                float(son_oturum.get("duration") or 1.0),
+                son_oturum.get("icerik_key", ""),
+            )
+        self.son_izlemeyi_kaydet()
+        with self._izleme_lock:
+            self._aktif_izleme.clear()
+        database.veritabanini_kapat()
 
     def _klasor_imzasi_hesapla(self, klasor_yolu):
         try:
             p = Path(klasor_yolu)
             if not p.exists():
                 return None
+            skip_set = getattr(catalog, 'KLASOR_SKIP_SET', set())
             imza = []
             for kok, alt, dosyalar in os.walk(p):
-                alt[:] = [d for d in alt if not d.startswith('.') and d.lower() not in catalog.KLASOR_SKIP_SET]
+                alt[:] = [d for d in alt if not d.startswith('.') and d.lower() not in skip_set]
                 for d in dosyalar:
                     if d.lower().endswith(('.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.srt', '.vtt')):
                         tam = os.path.join(kok, d)
@@ -249,6 +274,56 @@ class Api:
             return tuple(imza)
         except Exception:
             return None
+
+    def _medya_dosyalari_imzasi(self, klasor_yolu):
+        """Klasördeki tüm video dosyalarının (dosya_rel, tam_yol, boyut, mtime) listesini döndürür."""
+        video_uzantilari = ('.mp4', '.mkv', '.webm', '.avi', '.mov')
+        skip_set = getattr(catalog, 'KLASOR_SKIP_SET', set())
+        sonuc = []
+        for kok, alt, dosyalar in os.walk(klasor_yolu):
+            alt[:] = [d for d in alt if not d.startswith('.') and d.lower() not in skip_set]
+            for d in dosyalar:
+                if d.lower().endswith(video_uzantilari):
+                    tam = os.path.normpath(os.path.join(kok, d))
+                    rel = os.path.relpath(tam, klasor_yolu).replace("\\", "/")
+                    try:
+                        st = os.stat(tam)
+                        sonuc.append((rel, tam, st.st_size, int(st.st_mtime)))
+                    except OSError:
+                        sonuc.append((rel, tam, 0, 0))
+        sonuc.sort(key=lambda x: x[0])
+        return sonuc
+
+    def _katalog_meta_onbellekle(self, katalog_res):
+        """Mevcut yerel yapımların Cinemeta meta verilerini meta_onbellek tablosuna kaydeder."""
+        if not isinstance(katalog_res, dict):
+            return
+        for yapim in katalog_res.get("diziler") or []:
+            if not isinstance(yapim, dict):
+                continue
+            eslesme_ad = str(yapim.get("yerel_eslesme_adi") or yapim.get("baslik") or "").strip().lower()
+            if not eslesme_ad or str(yapim.get("id") or "").startswith("local_"):
+                continue
+            kopya = dict(yapim)
+            if isinstance(yapim.get("sezonlar"), dict):
+                temiz_sezonlar = {}
+                for s_k, eps in yapim["sezonlar"].items():
+                    temiz_sezonlar[s_k] = [
+                        {
+                            "sezon": ep.get("sezon"),
+                            "bolum": ep.get("bolum"),
+                            "etiket": ep.get("etiket"),
+                            "baslik": ep.get("baslik"),
+                            "afis": ep.get("afis", ""),
+                            "tarih": ep.get("tarih", ""),
+                            "ozet": ep.get("ozet", ""),
+                            "stremio_id": ep.get("stremio_id", ""),
+                            "indirildi": False,
+                        }
+                        for ep in (eps or [])
+                    ]
+                kopya["sezonlar"] = temiz_sezonlar
+            database.meta_onbellek_kaydet(f"local_meta:{eslesme_ad}", kopya)
 
     def _arka_plan_izleyici_baslat(self):
         if self._izleyici_aktif:
@@ -280,21 +355,207 @@ class Api:
         threading.Thread(target=_izle, daemon=True).start()
 
     def kutuphane_senkronize_et(self):
-        try:
-            ayarlar_dict = database.ayarlari_getir()
-            son_klasor = ayarlar_dict.get('son_klasor', '')
-            if son_klasor and Path(son_klasor).exists():
+        return self.kutuphane_yenile(onbellek_atla=True)
+
+    def kutuphane_yenile(self, onbellek_atla=True):
+        """
+        Yerel medya klasörünü (izleme ve yapim_ayarlari kayıtlarına dokunmadan) tarar;
+        önbellekte olmayan yeni yapımlar için eksik Cinemeta afiş ve meta verilerini çeker.
+        """
+        with self._kutuphane_lock:
+            try:
+                ayarlar_dict = database.ayarlari_getir()
+                son_klasor = ayarlar_dict.get('son_klasor', '')
+                if not son_klasor or not Path(son_klasor).exists():
+                    return {"durum": "klasor_yok"}
+
                 transcoder.aktif_klasor_guncelle(son_klasor)
                 self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
-                res = catalog.yerel_klasor_tara(son_klasor)
+                dosya_kayitlari = self._medya_dosyalari_imzasi(son_klasor)
+
+                if (
+                    not onbellek_atla
+                    and self._kutuphane_onbellek is not None
+                    and self._kutuphane_son_dosyalar == dosya_kayitlari
+                ):
+                    res = dict(self._kutuphane_onbellek)
+                    res = database.izleme_ilerlemelerini_birlestir(res)
+                    res["ayarlar"] = ayarlar_dict
+                    res["mevcut_surum"] = MEVCUT_SURUM
+                    res["izleme_listesi"] = database.izleme_listesini_getir()
+                    return res
+
+                kesif = (self._kutuphane_onbellek or {}).get("kesif") or catalog.cinemeta_katalog_getir("top")
+                if not dosya_kayitlari:
+                    res = {"durum": "bos", "klasor": son_klasor, "diziler": [], "devam_edenler": [], "kesif": kesif}
+                    self._kutuphane_son_dosyalar = dosya_kayitlari
+                    self._kutuphane_onbellek = res
+                    res["ayarlar"] = ayarlar_dict
+                    res["mevcut_surum"] = MEVCUT_SURUM
+                    res["izleme_listesi"] = database.izleme_listesini_getir()
+                    return res
+
+                mevcut_harita = {}
+                for yapim in (self._kutuphane_onbellek or {}).get("diziler") or []:
+                    es_ad = str(yapim.get("yerel_eslesme_adi") or yapim.get("baslik") or "").strip().lower()
+                    if es_ad and not str(yapim.get("id") or "").startswith("local_"):
+                        mevcut_harita[es_ad] = yapim
+
+                gruplar = {}
+                for dosya_rel, tam_yol, _, _ in dosya_kayitlari:
+                    dosya_adi = os.path.basename(dosya_rel)
+                    dizi_adi, ep_tag, ep_title, s_no, b_no, is_series, dosya_yili = catalog.dosya_bilgisi_cikar(dosya_adi)
+                    ep_obj = {
+                        "dosya_rel": dosya_rel,
+                        "tam_yol": tam_yol,
+                        "dosya_adi": dosya_adi,
+                        "etiket": ep_tag,
+                        "baslik": ep_title,
+                        "sezon": s_no,
+                        "bolum": b_no,
+                        "is_series": is_series,
+                        "yil": dosya_yili,
+                        "kaldigi": 0.0,
+                        "toplam": 1.0,
+                        "yuzde": 0,
+                        "dizi_adi": dizi_adi,
+                    }
+                    gruplar.setdefault(dizi_adi, []).append(ep_obj)
+
+                def _yapimi_hazirla(dizi_adi):
+                    local_bolumler = gruplar[dizi_adi]
+                    is_series = any(ep["is_series"] for ep in local_bolumler)
+                    dosya_yili = next((ep["yil"] for ep in local_bolumler if ep.get("yil")), "")
+                    ad_low = dizi_adi.strip().lower()
+
+                    detay = None
+                    kayitli_ram = mevcut_harita.get(ad_low)
+                    if kayitli_ram and kayitli_ram.get("afis"):
+                        detay = json.loads(json.dumps(kayitli_ram))
+                    else:
+                        kayitli_db = database.meta_onbellek_getir(f"local_meta:{ad_low}")
+                        if kayitli_db and kayitli_db.get("afis") and not str(kayitli_db.get("id") or "").startswith("local_"):
+                            detay = kayitli_db
+
+                    if detay is None:
+                        arama_sonuclari = catalog.stremio_evrensel_arama(dizi_adi)
+                        en_iyi = None
+                        en_yuksek = -1
+                        for r in arama_sonuclari:
+                            sim = difflib.SequenceMatcher(None, ad_low, r["baslik"].lower().strip()).ratio()
+                            if sim < 0.35:
+                                continue
+                            skor = sim * 100 + (30 if ((is_series and r["type"] == "series") or (not is_series and r["type"] == "movie")) else -30)
+                            r_yil = str(r.get("yil", ""))[:4]
+                            if dosya_yili and r_yil and dosya_yili == r_yil:
+                                skor += 40
+                            try:
+                                skor += float(r.get("puan", 0))
+                            except Exception:
+                                pass
+                            if skor > en_yuksek:
+                                en_yuksek = skor
+                                en_iyi = r
+                        if en_iyi:
+                            detay = catalog.stremio_tam_detay_getir(en_iyi["id"], en_iyi["type"])
+
+                    if detay:
+                        detay["yerel"] = True
+                        detay["indirildi"] = True
+                        detay["yerel_eslesme_adi"] = dizi_adi
+                        if detay.get("type") == "movie":
+                            detay["tam_yol"] = local_bolumler[0]["tam_yol"]
+                            detay["dosya_rel"] = local_bolumler[0]["dosya_rel"]
+                            detay["kaldigi"] = local_bolumler[0]["kaldigi"]
+                            detay["toplam"] = local_bolumler[0]["toplam"]
+                            detay["yuzde"] = local_bolumler[0]["yuzde"]
+                        else:
+                            sezonlar = detay.get("sezonlar") or {}
+                            for s_k, eps in sezonlar.items():
+                                for ep in eps:
+                                    ep["indirildi"] = False
+                                    ep.pop("tam_yol", None)
+                                    ep.pop("dosya_rel", None)
+                            for loc_ep in local_bolumler:
+                                s_key = f"Sezon {loc_ep['sezon']}"
+                                if s_key not in sezonlar:
+                                    sezonlar[s_key] = []
+                                var_olan = next((x for x in sezonlar[s_key] if x.get("bolum") == loc_ep["bolum"]), None)
+                                if var_olan:
+                                    var_olan["indirildi"] = True
+                                    var_olan["tam_yol"] = loc_ep["tam_yol"]
+                                    var_olan["dosya_rel"] = loc_ep["dosya_rel"]
+                                else:
+                                    sezonlar[s_key].append({
+                                        "sezon": loc_ep["sezon"],
+                                        "bolum": loc_ep["bolum"],
+                                        "etiket": loc_ep["etiket"],
+                                        "baslik": loc_ep["baslik"],
+                                        "afis": "",
+                                        "tarih": "",
+                                        "indirildi": True,
+                                        "tam_yol": loc_ep["tam_yol"],
+                                        "dosya_rel": loc_ep["dosya_rel"],
+                                        "kaldigi": 0.0,
+                                        "toplam": 1.0,
+                                        "yuzde": 0,
+                                    })
+                            for s_key in sezonlar:
+                                sezonlar[s_key].sort(key=lambda x: x.get("bolum") or 0)
+                            detay["sezonlar"] = sezonlar
+                            detay["toplam_sezon"] = len(sezonlar)
+                        return detay
+
+                    sezonlar_dict = {}
+                    for ep in local_bolumler:
+                        s_key = f"Sezon {ep['sezon']}"
+                        ep["indirildi"] = True
+                        sezonlar_dict.setdefault(s_key, []).append(ep)
+                    return {
+                        "id": f"local_{dizi_adi}",
+                        "type": "series" if is_series else "movie",
+                        "baslik": dizi_adi,
+                        "afis": "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?w=600&auto=format&fit=crop&q=60",
+                        "arkaplan": "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?w=600&auto=format&fit=crop&q=60",
+                        "ozet": "Yerel arşivinizdeki yapım.",
+                        "puan": "Yerel",
+                        "yil": dosya_yili or "Yerel",
+                        "sure": "—",
+                        "turler": ["Yerel Video"],
+                        "oyuncular": [],
+                        "sezonlar": sezonlar_dict,
+                        "toplam_sezon": len(sezonlar_dict),
+                        "tum_bolumler": local_bolumler,
+                        "yerel": True,
+                        "indirildi": True,
+                        "tam_yol": local_bolumler[0]["tam_yol"] if not is_series else None,
+                        "dosya_rel": local_bolumler[0]["dosya_rel"] if not is_series else None,
+                        "kaldigi": 0.0,
+                        "toplam": 1.0,
+                        "yuzde": 0,
+                    }
+
+                dizi_isimleri = list(gruplar.keys())
+                with ThreadPoolExecutor(max_workers=6) as executor:
+                    sonuc_diziler = list(executor.map(_yapimi_hazirla, dizi_isimleri))
+
+                res = {
+                    "durum": "basarili",
+                    "klasor": son_klasor,
+                    "diziler": sonuc_diziler,
+                    "devam_edenler": [],
+                    "kesif": kesif,
+                }
                 res = database.izleme_ilerlemelerini_birlestir(res)
+                self._katalog_meta_onbellekle(res)
+                self._kutuphane_son_dosyalar = dosya_kayitlari
+                self._kutuphane_onbellek = dict(res)
                 res["ayarlar"] = ayarlar_dict
                 res["mevcut_surum"] = MEVCUT_SURUM
                 res["izleme_listesi"] = database.izleme_listesini_getir()
                 return res
-            return {"durum": "klasor_yok"}
-        except Exception as e:
-            return {"durum": "hata", "mesaj": str(e)}
+            except Exception as e:
+                return {"durum": "hata", "mesaj": str(e)}
 
     def baslangic_kontrol(self):
         try:
@@ -316,8 +577,11 @@ class Api:
             if son_klasor and Path(son_klasor).exists():
                 transcoder.aktif_klasor_guncelle(son_klasor)
                 self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
+                self._kutuphane_son_dosyalar = self._medya_dosyalari_imzasi(son_klasor)
                 res = catalog.yerel_klasor_tara(son_klasor)
                 res = database.izleme_ilerlemelerini_birlestir(res)
+                self._katalog_meta_onbellekle(res)
+                self._kutuphane_onbellek = dict(res)
                 res["ayarlar"] = ayarlar_dict
                 res["mevcut_surum"] = MEVCUT_SURUM
                 res["izleme_listesi"] = izleme_listesi
@@ -342,8 +606,11 @@ class Api:
             klasor_yolu = str(Path(secilen[0]))
             transcoder.aktif_klasor_guncelle(klasor_yolu)
             database.ayar_kaydet('son_klasor', klasor_yolu)
+            self._kutuphane_son_dosyalar = self._medya_dosyalari_imzasi(klasor_yolu)
             res = catalog.yerel_klasor_tara(klasor_yolu)
             res = database.izleme_ilerlemelerini_birlestir(res)
+            self._katalog_meta_onbellekle(res)
+            self._kutuphane_onbellek = dict(res)
             res["izleme_listesi"] = database.izleme_listesini_getir()
             return res
         except Exception as e:
@@ -406,9 +673,9 @@ class Api:
         temel_isim = v_path.stem
         silinen_sayisi = 0
 
-        # Eğer silinecek dosya şu an HLS oturumunda işleniyorsa durdur
-        if transcoder.AKTIF_HLS_OTURUM.get("full_path") == os.path.normpath(str(v_path)):
-            transcoder.aktif_transcode_durdur()
+        # Eğer silinecek dosya şu an mpv içinde oynatılıyorsa durdur
+        if self._mpv.oynatilan_yol() == os.path.normpath(str(v_path)):
+            self._mpv.durdur(hizli=False)
 
         # 1. Video dosyasını ve aynı temel isimle başlayan tüm yan altyazı dosyalarını sil
         if klasor.exists() and klasor.is_dir():
@@ -470,11 +737,7 @@ class Api:
             database.izleme_kaydi_sil([dosya_yolu])
 
             if son_klasor and Path(son_klasor).exists():
-                self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
-                res = catalog.yerel_klasor_tara(son_klasor)
-                res["ayarlar"] = ayarlar_dict
-                res["mevcut_surum"] = MEVCUT_SURUM
-                res["izleme_listesi"] = database.izleme_listesini_getir()
+                res = self.kutuphane_yenile(onbellek_atla=False)
                 return {"durum": "basarili", "veri": res}
             return {"durum": "basarili", "veri": None}
         except Exception as e:
@@ -493,11 +756,7 @@ class Api:
             database.izleme_kaydi_sil(dosya_yollari)
 
             if son_klasor and Path(son_klasor).exists():
-                self._son_imza = self._klasor_imzasi_hesapla(son_klasor)
-                res = catalog.yerel_klasor_tara(son_klasor)
-                res["ayarlar"] = ayarlar_dict
-                res["mevcut_surum"] = MEVCUT_SURUM
-                res["izleme_listesi"] = database.izleme_listesini_getir()
+                res = self.kutuphane_yenile(onbellek_atla=False)
                 return {"durum": "basarili", "veri": res}
             return {"durum": "basarili", "veri": None}
         except Exception as e:
@@ -716,36 +975,71 @@ rm -rf "{tmp_kok}"
             pass
         return False
 
-    def altyazi_sese_senkronla(self, yol, sub_id):
-        return transcoder.altyazi_izini_sese_senkronla(yol, sub_id)
+    def mpv_oynat(self, ep_bilgi):
+        if not isinstance(ep_bilgi, dict):
+            return {"durum": "hata", "mesaj": "Geçersiz bölüm bilgisi."}
+        return self._mpv.baslat(
+            tam_yol=ep_bilgi.get("tam_yol"),
+            baslik=ep_bilgi.get("baslik", ""),
+            yapim_key=ep_bilgi.get("yapim_key", ""),
+            icerik_key=ep_bilgi.get("icerik_key", ""),
+            imdb_id=ep_bilgi.get("imdb_id"),
+            season=ep_bilgi.get("sezon"),
+            episode=ep_bilgi.get("bolum"),
+            item_type=ep_bilgi.get("item_type", "series"),
+            kaldigi=ep_bilgi.get("kaldigi", 0.0),
+            toplam=ep_bilgi.get("toplam", 0.0),
+        )
 
-    def altyazi_senkron_sifirla(self, yol, sub_id):
-        return transcoder.altyazi_izini_sifirla(yol, sub_id)
+    def mpv_durum_getir(self):
+        return self._mpv.durum_getir()
+
+    def mpv_introyu_atla(self):
+        return self._mpv.introyu_atla()
+
+    def mpv_durdur(self):
+        self._mpv.durdur(hizli=False)
+        self.son_izlemeyi_kaydet()
+        with self._izleme_lock:
+            self._aktif_izleme.clear()
+        database.veritabanini_kapat()
+        return True
+
+    def mpv_altyazi_senkronla(self, no_split=False):
+        durum = self._mpv.durum_getir()
+        if not durum.get("aktif") or not durum.get("tam_yol"):
+            return {"durum": "hata", "mesaj": "Senkronlanacak aktif mpv oynatması yok."}
+
+        self._mpv.sync_durumu_ayarla(True)
+        self._mpv.bildirim_goster("Altyazı alass ile senkronlanıyor...", 4000)
+        try:
+            giris_srt = self._mpv.aktif_harici_altyazi_yolu() or durum.get("active_sub_path") or None
+            sonuc = transcoder.altyaziyi_alass_ile_senkronla(
+                durum["tam_yol"],
+                giris_altyazi_yolu=giris_srt,
+                no_split=bool(no_split),
+                imdb_id=durum.get("imdb_id"),
+                season=durum.get("sezon"),
+                episode=durum.get("bolum"),
+                item_type=durum.get("item_type", "series"),
+            )
+            if sonuc.get("durum") == "tamam" and sonuc.get("srt_yolu"):
+                self._mpv.altyazi_ekle_canli(
+                    sonuc["srt_yolu"],
+                    bildirim="Altyazı sese oturtuldu ✓",
+                )
+            elif sonuc.get("mesaj"):
+                self._mpv.bildirim_goster(sonuc["mesaj"], 3500)
+            return sonuc
+        finally:
+            self._mpv.sync_durumu_ayarla(False)
 
     def video_analiz_et(self, yol, imdb_id=None, season=None, episode=None):
         return transcoder.video_analiz_et(yol, altyazi_cikart=False, imdb_id=imdb_id, season=season, episode=episode)
-    def altyazi_hazirla(self, yol, imdb_id=None, season=None, episode=None, item_type=None):
-        return transcoder.altyazilari_arka_planda_hazirla(
-            yol, imdb_id=imdb_id, season=season, episode=episode, item_type=item_type
-        )
-    def altyazi_durumu_getir(self, yol):
-        return transcoder.altyazi_durumu_getir(yol)
-    def altyazi_izi_getir(self, yol, sub_id):
-        return transcoder.altyazi_izi_yukle(yol, sub_id)
-    def hls_baslat(self, dosya_rel, baslangic_sn=0.0, ses_idx=0, ilk_acilis=False):
-        return transcoder.hls_oturumu_baslat(dosya_rel, baslangic_sn, ses_idx, initial_open=bool(ilk_acilis))
     def oynatici_durdur(self):
-        self.son_izlemeyi_kaydet()
-        with self._izleme_lock:
-            self._aktif_izleme.clear()
-        transcoder.aktif_transcode_durdur()
-        return True
+        return self.mpv_durdur()
     def geri_don(self):
-        self.son_izlemeyi_kaydet()
-        with self._izleme_lock:
-            self._aktif_izleme.clear()
-        transcoder.aktif_transcode_durdur()
-        return True
+        return self.mpv_durdur()
     def oynatici_hata_logla(self, kod, mesaj, src=""):
         print(f"[HTML5 VIDEO HATA] code={kod} | message={mesaj} | src={src}", file=sys.stderr, flush=True)
         return True
@@ -806,6 +1100,10 @@ if __name__ == '__main__':
             _kapanis_durumu["yapildi"] = True
             api._kapaniyor = True
 
+        try:
+            api._mpv.durdur(hizli=True)
+        except Exception:
+            pass
         try:
             api.son_izlemeyi_kaydet()
         except Exception:

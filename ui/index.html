@@ -117,7 +117,17 @@
     <!-- KÜTÜPHANEM SAYFASI -->
     <div id="view-library" class="page-view">
         <div class="grid-page-wrap">
-            <h1 class="page-main-title">Yerel Kütüphanem</h1>
+            <div class="library-header-row">
+                <h1 class="page-main-title" style="margin-bottom:0;">Yerel Kütüphanem</h1>
+                <button type="button" class="btn-library-refresh" id="btnLibraryRefresh" onclick="kutuphaneyiYenile(true)" title="Yerel medya klasörünü tara ve yeni yapımların meta verilerini güncelle">
+                    <svg class="refresh-spin-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                    </svg>
+                    <span id="btnLibraryRefreshText">Yenile</span>
+                </button>
+            </div>
             <div class="catalog-grid" id="gridLibrary"></div>
         </div>
     </div>
@@ -323,91 +333,36 @@
         <div class="set-group">
             <div class="set-label">Uygulama Güncellemesi</div>
             <div class="update-box">
-                <div style="font-size: 12px; color: #8e92a4;" id="updateStatusText">Sürüm: v2.1.5 (Güncel)</div>
+                <div style="font-size: 12px; color: #8e92a4;" id="updateStatusText">Sürüm: v2.2.0 (Güncel)</div>
                 <button class="btn-update-action" id="btnUpdateAction" onclick="manuelGuncellemeKontrol()">Güncellemeleri Denetle</button>
             </div>
         </div>
     </div>
 </div>
 
-<!-- OYNATICI -->
-<div id="playerView">
-    <div class="player-top-header player-ui-anim">
-        <div class="player-back-btn" onclick="oynaticiKapat()" title="Geri Dön (ESC)">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
-        </div>
-        <div class="player-title-info" id="playerTitleInfo">Dizi Başlığı</div>
-        <div style="width: 42px;"></div>
-    </div>
+<!-- ŞİMDİ OYNATILIYOR (MPV KONTROL ÇUBUĞU) & HUD -->
+<div id="hudToast" class="hud-toast"></div>
 
-    <div id="customSubtitleOverlay"></div>
-    <button id="skipIntroBtn" class="btn-skip-intro player-ui-anim" onclick="introyuAtla()">İNTROYU ATLA</button>
-    
-    <div id="nextEpToast" class="next-ep-toast player-ui-anim" style="display: none;">
-        <div class="next-ep-toast-left">
-            <div class="next-ep-countdown-label">Sıradaki Bölüme Geçiliyor: <span id="nextEpCountdownSec">10</span>s</div>
-            <div class="next-ep-name" id="nextEpToastName">Bölüm</div>
-            <div class="next-countdown-track"><div class="next-countdown-fill" id="nextCountdownFill"></div></div>
-        </div>
-        <div class="next-ep-toast-right">
-            <button class="btn-next-now" onclick="sonrakiBolumeGec()">Şimdi İzle</button>
-            <button class="btn-next-cancel" onclick="geriSayimiIptalEt()" title="İptal Et">✕</button>
-        </div>
-    </div>
-
-    <div id="hudToast" class="hud-toast">Ses: %80</div>
-
-    <div id="playerDrawer">
-        <div class="drawer-header"><h3 id="drawerDiziBaslik">Bölümler</h3><button class="btn-modal-close" onclick="bolumCekmecesiniKapat()">✕</button></div>
-        <div class="drawer-list" id="drawerEpList"></div>
-    </div>
-
-    <div class="player-bottom-bar player-ui-anim">
-        <div class="timeline-container" id="timelineContainer">
-            <div class="timeline-track"><div class="timeline-fill" id="timelineFill"><div class="timeline-thumb"></div></div></div>
-        </div>
-        <div class="controls-row">
-            <div class="controls-left">
-                <button class="ctrl-btn" id="btnPlayPause" onclick="togglePlayPause()">
-                    <svg id="playIcon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                    <svg id="pauseIcon" viewBox="0 0 24 24" style="display:none;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
-                </button>
-                <button class="ctrl-btn" onclick="sonrakiBolumeGec()" title="Sonraki Bölüm">
-                    <svg viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2"></line></svg>
-                </button>
-                <div class="volume-box">
-                    <button class="ctrl-btn" onclick="toggleMute()">
-                        <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07" fill="none" stroke="currentColor" stroke-width="2"></path></svg>
-                    </button>
-                    <input type="range" class="vol-slider" id="volSlider" min="0" max="1" step="0.05" value="0.8" oninput="sesAyarla(this.value)">
-                </div>
-                <div class="time-display"><span id="timeCurrent">00:00</span> / <span id="timeDuration">00:00</span></div>
+<div id="nowPlayingBar" class="now-playing-bar" style="display: none;">
+    <div class="np-progress-track"><div class="np-progress-fill" id="npProgressFill"></div></div>
+    <div class="np-inner">
+        <div class="np-left">
+            <span class="np-live-dot" id="npLiveDot"></span>
+            <div class="np-meta">
+                <div class="np-kicker">mpv İle Oynatılıyor</div>
+                <div class="np-title" id="npTitle">Yapım Başlığı</div>
             </div>
-            <div class="controls-right">
-                <div class="track-menu-wrap" id="upscaleMenuWrap">
-                    <button class="badge-btn" id="btnUpscaleToggle" onclick="upscaleMenusunuAcKapat(event)" title="Gerçek Zamanlı WebGL GPU Görüntü İyileştirme (Anime4K / Sinema CAS)">Görüntü: Otomatik ▾</button>
-                    <div class="track-popup-menu" id="upscalePopupMenu" style="display:none;"></div>
-                </div>
-                <div class="track-menu-wrap" id="audioMenuWrap">
-                    <button class="badge-btn" id="btnAudioToggle" onclick="sesMenusunuAcKapat(event)" style="display:none;">Ses: Varsayılan ▾</button>
-                    <div class="track-popup-menu" id="audioPopupMenu" style="display:none;"></div>
-                </div>
-                <div class="track-menu-wrap" id="subMenuWrap">
-                    <button class="badge-btn" id="btnSubToggle" onclick="altyaziMenusunuAcKapat(event)">Altyazı: Açık ▾</button>
-                    <div class="track-popup-menu" id="subPopupMenu" style="display:none;"></div>
-                </div>
-                <button class="badge-btn" id="btnSpeed" onclick="hizDegistir()">1.0x</button>
-                <button class="ctrl-btn" onclick="bolumCekmecesiniAc()" title="Bölümler">
-                    <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6" stroke="currentColor" stroke-width="2"></line><line x1="8" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="2"></line><line x1="8" y1="18" x2="21" y2="18" stroke="currentColor" stroke-width="2"></line><line x1="3" y1="6" x2="3.01" y2="6" stroke="currentColor" stroke-width="3"></line><line x1="3" y1="12" x2="3.01" y2="12" stroke="currentColor" stroke-width="3"></line><line x1="3" y1="18" x2="3.01" y2="18" stroke="currentColor" stroke-width="3"></line></svg>
-                </button>
-                <button class="ctrl-btn" onclick="tamEkranYap()" title="Tam Ekran (F)">
-                    <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" fill="none" stroke="currentColor" stroke-width="2"></path></svg>
-                </button>
-            </div>
+            <div class="np-time" id="npTime">00:00 / 00:00</div>
+        </div>
+        <div class="np-actions">
+            <button type="button" class="np-btn np-btn-intro" id="npSkipIntroBtn" onclick="mpvIntroyuAtla()" style="display:none;">İntroyu Atla</button>
+            <label class="np-nosplit-label" title="Altyazı kesim bölmesi olmadan hızlı zaman kaydırma (--no-split)">
+                <input type="checkbox" id="npNoSplitToggle"> Hızlı
+            </label>
+            <button type="button" class="np-btn np-btn-sync" id="npSyncSubBtn" onclick="mpvAltyaziSenkronla()">Altyazıyı Senkronla</button>
+            <button type="button" class="np-btn np-btn-stop" id="npStopBtn" onclick="mpvOynatmayiDurdur()">Oynatmayı Durdur</button>
         </div>
     </div>
-    <video id="videoElement" crossorigin="anonymous" playsinline></video>
-    <canvas id="webglUpscaleCanvas"></canvas>
 </div>
 
 <script src="app.js"></script>
